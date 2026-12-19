@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <AssemblyName>PokeIdleDeck</AssemblyName>
+    <RootNamespace>PokeIdleDeck</RootNamespace>
+    <Version>0.8.0</Version>
+    <!-- Gerado por scripts/gerar-icone.ps1 -->
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Product>PokeIdleDeck</Product>
+    <!-- O pacote do WebView2 traz a DLL de WPF junto; este projeto é só WinForms. -->
+    <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
+  </PropertyGroup>
+
+  <!-- dotnet publish: um .exe só (o WebView2Loader.dll vai dentro), sem .pdb nem .xml. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>none</DebugType>
+    <!-- As mensagens de erro não levam a pasta de quem compilou. -->
+    <PathMap>$(MSBuildProjectDirectory)=/src</PathMap>
+    <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4258.31" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- A página do Painel vai dentro do .exe (o deck a copia para %LOCALAPPDATA% ao abrir). -->
+    <EmbeddedResource Include="Panel.html" LogicalName="PokeIdleDeck.Panel.html" />
+    <EmbeddedResource Include="DeckScript.js" LogicalName="PokeIdleDeck.DeckScript.js" />
+    <EmbeddedResource Include="ValeApena.js" LogicalName="PokeIdleDeck.ValeApena.js" />
+    <EmbeddedResource Include="QuantoVale.js" LogicalName="PokeIdleDeck.QuantoVale.js" />
+    <EmbeddedResource Include="Scout.js" LogicalName="PokeIdleDeck.Scout.js" />
+  </ItemGroup>
+
+</Project>

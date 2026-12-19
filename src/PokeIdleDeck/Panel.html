@@ -1,0 +1,1829 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Painel</title>
+<!--
+  O Painel do PokeIdleDeck. Roda num WebView2 próprio, sem rede (só os retratos, que chegam como imagem
+  embutida). Os dados vêm do deck por postMessage; as ações voltam para o deck, que as repassa à conta.
+  Sem animações infinitas: a página fica parada entre uma atualização e outra.
+-->
+<style>
+  /* No estilo do PokeIdle: fundo azul quadriculado, painéis laranja-tijolo com borda escura,
+     caixas internas cor de vinho, botões e interruptores roxos, texto com sombra. Nada se mexe sozinho. */
+  :root {
+    --azul1: #3c5fd6; --azul2: #4b6fe4;
+    --painel: #c4704a; --painel-borda: #5c2a1b; --painel-luz: #e3946a;
+    --caixa: #3b2230; --caixa-borda: #26141e; --caixa2: #4a2b3b;
+    --roxo: #9b55d6; --roxo-escuro: #5a2a86; --roxo-luz: #d7b2ff;
+    --chip: #d18a5e; --chip-borda: #8a4a2c;
+    --t1: #ffffff; --t2: #f3e3d8; --mut: #e8c2a8; --mut2: #b98a96;
+    --good: #7be07b; --bad: #ff8f8f; --gold: #ffd36b; --blue: #6fb6ff;
+    --sombra: 1px 1px 0 #3b1f14;
+  }
+  /* O Night Mode do jogo (Configurações → HUD): as mesmas cores que o `html.night-mode` do estilo.css dele põe
+     na madeira, no vão, no roxo, no texto e no xadrez do fundo, cada uma no lugar da equivalente do Painel. */
+  html.night {
+    --azul1: #14182e; --azul2: #1e2648;
+    --painel: #5a3038; --painel-borda: #2a0a12; --painel-luz: #6a5048;
+    --caixa: #181018; --caixa-borda: #0d0a10; --caixa2: #221420;
+    --roxo: #7a4098; --roxo-escuro: #5a2878; --roxo-luz: #c8a0c8;
+    --chip: #6a3828; --chip-borda: #3a1820;
+    --t1: #f0e4dc; --t2: #e8d8cc; --mut: #b89898; --mut2: #988088;
+    --good: #58a870; --bad: #d8706a; --gold: #e6b95a; --blue: #7aa4dc;
+    --sombra: 1px 1px 0 #0d0a10;
+    color-scheme: dark;
+  }
+  html.night .top .night { background: var(--roxo); border-color: var(--roxo-escuro); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; color: var(--t1); font: 600 12px/1.35 "Segoe UI", system-ui, sans-serif; }
+  body {
+    padding: 8px; min-height: 100vh;
+    background-color: var(--azul1);
+    background-image: linear-gradient(45deg, var(--azul2) 25%, transparent 25%, transparent 75%, var(--azul2) 75%),
+                      linear-gradient(45deg, var(--azul2) 25%, transparent 25%, transparent 75%, var(--azul2) 75%);
+    background-size: 24px 24px; background-position: 0 0, 12px 12px;
+  }
+  button, select, input { font: inherit; color: inherit; }
+
+  .top { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 6px 10px; background: var(--painel);
+         border: 2px solid var(--painel-borda); border-radius: 6px; box-shadow: inset 0 1px 0 var(--painel-luz); }
+  .top h1 { font-size: 14px; font-weight: 800; margin: 0; text-transform: uppercase; text-shadow: var(--sombra); letter-spacing: .3px; }
+  .top .hint { color: var(--t2); font-size: 11px; flex: 1; text-shadow: var(--sombra); }
+  .top label { color: var(--t2); font-size: 11px; display: flex; align-items: center; gap: 4px; text-shadow: var(--sombra); }
+
+  /* As colunas dividem as mesmas linhas (subgrid): cada seção começa na mesma altura nas 4 contas.
+     O número de linhas é o de blocos da coluna (LINHAS, no script). */
+  .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 8px; row-gap: 6px; }
+  @media (max-width: 1100px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 560px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+
+  /* Cada conta é uma pilha de painéis, como a coluna do jogo. */
+  .col { display: grid; grid-row: span 9; grid-template-rows: subgrid; min-width: 0; }
+  .col > details { align-self: start; }
+  .box, .hdbox { background: var(--painel); border: 2px solid var(--painel-borda); border-radius: 6px; padding: 7px;
+                 box-shadow: inset 0 1px 0 var(--painel-luz); min-width: 0; text-shadow: var(--sombra); }
+  .col.caiu .hdbox { border-color: #ff4d4d; box-shadow: 0 0 0 2px #ff4d4d; }
+  .col.lento .hdbox { border-color: #ffc94d; box-shadow: 0 0 0 2px #ffc94d; }
+
+  .hd { display: flex; align-items: center; gap: 7px; }
+  .lv { width: 36px; height: 36px; border-radius: 6px; background: var(--caixa); border: 2px solid var(--caixa-borda); color: var(--gold);
+        display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 12px; flex: none; }
+  .nm { font-weight: 800; font-size: 13px; color: var(--t1); line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { font-size: 11px; color: var(--t2); font-weight: 600; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 4px; vertical-align: 0; background: #888; border: 1px solid #00000066; }
+  .pill { margin-left: auto; font-size: 11px; padding: 1px 7px; border-radius: 4px; border: 2px solid; flex: none; white-space: nowrap; font-weight: 800; }
+  .pill.ok { background: #2f7d3a; color: #eaffea; border-color: #1b4d22; }
+  .pill.centro { background: #c98a1c; color: #fff4dc; border-color: #6b4508; }
+  .pill.preso { background: var(--roxo-escuro); color: #f1e3ff; border-color: #2f1347; }
+  .vip { font-size: 10px; color: #fff; background: #2d6fc4; border: 1px solid #143a6c; border-radius: 3px; padding: 0 4px; margin-left: 4px; font-weight: 800; text-shadow: none; }
+
+  .lbl { font-size: 11px; color: var(--t1); margin-bottom: 4px; display: flex; align-items: center; gap: 5px; font-weight: 800; text-transform: uppercase; letter-spacing: .3px; }
+  .bar { height: 8px; border-radius: 3px; background: var(--caixa); border: 1px solid var(--caixa-borda); overflow: hidden; position: relative; }
+  .bar > i { display: block; height: 100%; transition: width .7s ease, background-color .7s ease; }
+  .tile b, .lv { transition: color .4s ease; }
+  .anim { width: 56px; height: 56px; flex: none; border-radius: 5px; background-color: var(--caixa2); position: relative; overflow: hidden; }
+  .bar.hp { height: 16px; }
+  .bar.hp > span { position: absolute; inset: 0; text-align: center; font-size: 10px; line-height: 14px; color: #fff; text-shadow: var(--sombra); }
+
+  /* O menu do jogo, pequeno: os mesmos ícones e nomes da barra do jogo. */
+  /* Quantos couberem por linha (14 botões desde 23/10/2026: numa coluna larga, 5 por linha, como a barra do jogo). */
+  .menujogo { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 3px; padding: 5px; }
+  .mj { position: relative; display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; height: 22px;
+        background: var(--roxo); border: 2px solid var(--roxo-escuro); border-radius: 4px; box-shadow: inset 0 1px 0 var(--roxo-luz);
+        color: #fff; font: 800 10px inherit; font-size: 10px; cursor: pointer; text-shadow: var(--sombra); padding: 0 4px; }
+  .mj:hover { filter: brightness(1.1); }
+  .mj img { width: 14px; height: 14px; object-fit: contain; image-rendering: pixelated; flex: none; }
+  .mj span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mj .selo { position: absolute; top: -6px; right: -4px; background: var(--gold); color: #3b1f14; border-radius: 6px; font-size: 9px; padding: 0 3px; text-shadow: none; }
+  .mj.premio::after { content: ''; position: absolute; top: 2px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: #ff7ec8; }
+  .emcampo { cursor: pointer; }
+  .emcampo:hover { filter: brightness(1.06); }
+  .campo { display: flex; gap: 8px; align-items: center; background: var(--caixa); border: 2px solid var(--caixa-borda); border-radius: 5px; padding: 5px; }
+  .retrato { width: 56px; height: 56px; flex: none; border-radius: 5px; background: var(--caixa2); image-rendering: pixelated; object-fit: contain; }
+  .ty { display: inline-block; font-size: 10px; padding: 0 5px; border-radius: 3px; margin: 2px 3px 0 0; color: #fff; font-weight: 800; border: 1px solid #00000055; }
+
+  /* As moedas do topo do jogo (ouro, diamante, gema) e a faixa do Bônus de XP da Sessão. */
+  .moedas { display: flex; gap: 4px; margin-top: 6px; }
+  .moeda { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 4px; background: var(--caixa); border: 2px solid var(--caixa-borda);
+           border-radius: 5px; padding: 1px 5px; font-size: 12px; font-weight: 800; color: #fff; }
+  .moeda:first-child { flex-grow: 2; }
+  .moeda img { width: 16px; height: 16px; flex: none; image-rendering: pixelated; object-fit: contain; }
+  .moeda b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bxp { grid-column: 1 / -1; background: var(--caixa); border: 2px solid var(--caixa-borda); border-radius: 5px; padding: 4px 7px; }
+  .bxp-total { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+  .bxp-total b { font-size: 15px; font-weight: 800; color: var(--good); }
+  .bxp-total b.zero { color: var(--mut2); }
+  .bxp .chips { margin-top: 3px; }
+  .chip.bon { background: #2f7d3a; border-color: #1b4d22; color: #eaffea; }
+  .chip.bon.tw { background: #6441a5; border-color: #2f1d52; color: #f1e3ff; }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+  .tile { background: var(--caixa); border: 2px solid var(--caixa-borda); border-radius: 5px; padding: 4px 7px; min-width: 0; }
+  .tile b { display: block; font-size: 15px; font-weight: 800; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile b.g { color: var(--good); } .tile b.r { color: var(--bad); } .tile b.o { color: var(--gold); } .tile b.m { color: var(--mut2); font-size: 12px; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 3px; }
+  .chip { background: var(--caixa); border: 1px solid var(--caixa-borda); border-radius: 4px; padding: 1px 6px; font-size: 11px; white-space: nowrap; color: var(--t1); }
+  .chip.off { color: var(--mut2); }
+  .atencao { margin: 8px 0 0; padding: 5px 8px; border-radius: 5px; font-size: 12px; font-weight: 600; background: #ffd36b; color: #3b1f14; border: 1px solid #8a5a00; }
+  .atencao.grave { background: #b3261e; color: #fff; border-color: #5f120d; }
+  /* Chip com o ícone do item (drops e custos da Sessão), como os slots da aba do jogo. */
+  .chip.ichip { display: inline-flex; align-items: center; gap: 4px; }
+  .chip.ichip img { width: 18px; height: 18px; image-rendering: pixelated; object-fit: contain; }
+  .chip.ichip.zero img { opacity: .45; }
+
+  /* Os chips das automações (bola, poção, revive), como no jogo: ícone + quantidade; o escolhido
+     fica roxo e leva o número da prioridade (a ordem em que o jogo gasta). */
+  .achips { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 0 5px 34px; }
+  .achip { position: relative; display: flex; align-items: center; gap: 3px; background: var(--chip); border: 2px solid var(--chip-borda); border-radius: 5px;
+           padding: 2px 4px; cursor: pointer; min-width: 52px; }
+  .achip img { width: 20px; height: 20px; image-rendering: pixelated; object-fit: contain; }
+  .achip .q { background: var(--caixa); border-radius: 3px; padding: 0 4px; font-size: 11px; color: #fff; }
+  .achip.on { background: var(--roxo); border-color: var(--roxo-luz); }
+  .achip.vazio { opacity: .55; }
+  .achip.low { border-color: #ff4d4d; } .achip.low .q { background: #8a1f1f; }
+  .achip .pri { position: absolute; top: -7px; right: -6px; background: var(--gold); color: #3b1f14; border: 1px solid #6b4508; border-radius: 8px;
+                font-size: 10px; line-height: 12px; padding: 0 4px; text-shadow: none; font-weight: 800; }
+
+  details.box > summary { list-style: none; cursor: pointer; font-size: 11px; color: var(--t1); display: flex; align-items: center; gap: 5px;
+                          user-select: none; font-weight: 800; text-transform: uppercase; letter-spacing: .3px; }
+  details.box > summary::-webkit-details-marker { display: none; }
+  details.box > summary::after { content: "▾"; margin-left: auto; background: var(--caixa); border: 1px solid var(--caixa-borda);
+                                  border-radius: 4px; width: 20px; height: 18px; display: flex; align-items: center; justify-content: center; text-transform: none; }
+  details.box:not([open]) > summary::after { content: "▸"; }
+  details.box[open] > summary { margin-bottom: 6px; }
+  summary .cnt { color: var(--gold); }
+
+  .tg { display: flex; align-items: center; gap: 7px; padding: 3px 0; cursor: pointer; user-select: none; }
+  .tg.dis { cursor: default; opacity: .6; }
+  .sw { width: 30px; height: 18px; border-radius: 4px; background: var(--caixa); border: 2px solid var(--caixa-borda); position: relative; flex: none; }
+  .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 2px; background: #a0624a; border: 1px solid #5c2a1b; }
+  .sw.on { background: var(--roxo); border-color: var(--roxo-escuro); }
+  .sw.on::after { left: 14px; background: #f1e3ff; border-color: var(--roxo-escuro); }
+  .tg .tag { margin-left: auto; font-size: 10px; color: #fff; background: #2d6fc4; border: 1px solid #143a6c; border-radius: 3px; padding: 0 4px; text-shadow: none; }
+  .rng { display: flex; align-items: center; gap: 6px; padding: 2px 0 2px 34px; }
+  .rng .sub { white-space: nowrap; }
+  .rng input { flex: 1; accent-color: var(--roxo); }
+
+  .num { display: grid; grid-template-columns: auto 1fr 1fr; gap: 3px 6px; align-items: center; margin-top: 3px; }
+  .num input, .sel, .top input { background: var(--caixa); border: 2px solid var(--caixa-borda); border-radius: 4px; padding: 1px 5px; color: #fff; }
+  .num input { width: 100%; }
+  .sel { width: 100%; margin-top: 3px; }
+
+  .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+  .btn { background: var(--roxo); border: 2px solid var(--roxo-escuro); border-radius: 5px; padding: 5px 6px; font-size: 11px; cursor: pointer;
+         text-align: center; color: #fff; font-weight: 800; text-shadow: var(--sombra); box-shadow: inset 0 1px 0 var(--roxo-luz); }
+  .btn:hover { filter: brightness(1.08); }
+  .btn.sec { background: #a0624a; border-color: var(--painel-borda); box-shadow: inset 0 1px 0 var(--painel-luz); }
+  .btn.aqui { background: #2f7d3a; border-color: #1b4d22; box-shadow: inset 0 1px 0 #7be07b; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .msg { font-size: 11px; color: #eaffea; min-height: 15px; }
+  .msg.err { color: #ffd2d2; }
+  .hbtn { display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 0; }
+  .hbtn small { font-size: 10px; font-weight: 600; opacity: .9; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* Custom hunt (dentro da caixa Hunt): as regiões em botões e a lista das hunts da região. */
+  details.cust { margin-top: 5px; }
+  details.cust > summary { list-style: none; cursor: pointer; font-size: 11px; font-weight: 800; color: var(--t1); display: flex; align-items: center; gap: 5px; user-select: none; }
+  details.cust > summary::-webkit-details-marker { display: none; }
+  details.cust > summary::after { content: "▸"; margin-left: auto; }
+  details.cust[open] > summary::after { content: "▾"; }
+  .regs { display: flex; flex-wrap: wrap; gap: 3px; margin: 4px 0; }
+  .reg { background: var(--caixa); border: 2px solid var(--caixa-borda); border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 800; color: var(--t2); cursor: pointer; }
+  .reg.on { background: var(--roxo); border-color: var(--roxo-escuro); color: #fff; }
+  .hlist { max-height: 190px; overflow: auto; padding: 2px; }
+  .hrow { display: flex; width: 100%; gap: 6px; align-items: center; background: none; border: 0; border-radius: 3px; padding: 2px 5px; font-size: 11px; color: #fff; cursor: pointer; text-align: left; }
+  .hrow:hover { background: #ffffff14; }
+  .hrow.on { background: var(--roxo); }
+  .hrow:disabled { color: var(--mut2); cursor: default; background: none; }
+  .hrow .nv { margin-left: auto; color: var(--t2); white-space: nowrap; }
+  .hrow .aqui { color: var(--good); font-weight: 800; }
+  .bxp-off { font-size: 10px; color: var(--mut2); margin-top: 3px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  td { padding: 2px 3px; border-top: 1px solid var(--caixa-borda); white-space: nowrap; }
+  td.n { text-align: right; color: #fff; }
+  td.nome { max-width: 1px; width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .shiny { color: var(--gold); }
+  .vazio { color: var(--t2); font-size: 11px; }
+  .lista { background: var(--caixa); border: 2px solid var(--caixa-borda); border-radius: 5px; padding: 3px 4px; max-height: 360px; overflow: auto; }
+  .ordens { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; background: var(--caixa); border: 2px solid var(--caixa-borda); border-radius: 5px; padding: 3px; }
+  .ord { background: transparent; border: 0; border-radius: 4px; padding: 2px 4px; font-size: 11px; cursor: pointer; color: var(--t2); font-weight: 800; }
+  .ord.on { background: var(--roxo); color: #fff; }
+  tr.fora td { opacity: .5; }
+
+  /* O histórico de capturas como o do jogo: cartão com a cor da faixa da nota na borda e no brilho, e
+     os selos P · IV · Q · N na mesma escada de cinco cores do jogo (cinza, verde, azul, roxo, dourado). */
+  .caps { display: flex; flex-direction: column; gap: 3px; }
+  .cap { --cor: #b9aeb3; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 6px; padding: 4px 7px 5px 8px; border-radius: 6px;
+         background: linear-gradient(90deg, color-mix(in srgb, var(--cor) 24%, transparent) 0, transparent 65%), var(--caixa2);
+         box-shadow: inset 3px 0 0 var(--cor), inset 0 0 0 1px var(--caixa-borda); }
+  .cap.fora { opacity: .5; filter: grayscale(.75); }
+  .cap .l1 { display: flex; align-items: baseline; gap: 5px; min-width: 0; white-space: nowrap; overflow: hidden; }
+  .cap .cn { font-weight: 800; color: #fff; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+  .cap.shiny .cn { color: #ffd36b; }
+  .cap .nv, .cap .hr { font-size: 10px; color: var(--t2); font-variant-numeric: tabular-nums; }
+  .cap .hr { text-align: right; }
+  .cap .tag { font-size: 9px; color: #fff; background: #5c2a1b; border-radius: 5px; padding: 0 5px; }
+  .cap .selos { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 3px; }
+  .cap.extremamente-fraco { --cor: #b0b5bc; } .cap.fraco { --cor: #c94444; } .cap.mediano { --cor: #f08830; }
+  .cap.razoavel { --cor: #3a9a5c; } .cap.bom { --cor: #8ee4a8; } .cap.forte { --cor: #42ff9a; } .cap.poderoso { --cor: #c8b4ff; }
+  .cap.mitico { --cor: #d896ff; } .cap.legendario { --cor: #ffb8dc; } .cap.divino { --cor: #ff7ec8; }
+  .selo { --s: #b9aeb3; --sl: #ded6da; --se: #70666a; --sg: transparent; --sh: 0 0 0 transparent;
+          font: 700 9px Tahoma, Verdana, "Segoe UI", sans-serif; padding: 1px 5px; border-radius: 4px; color: #2b2135; white-space: nowrap;
+          text-shadow: 0 1px 0 #ffffff66; transition: opacity .2s;
+          background: linear-gradient(107deg, transparent 0 34%, var(--sg) 44% 52%, transparent 62% 100%),
+            linear-gradient(180deg, var(--sl) 0 1px, color-mix(in srgb, var(--s) 72%, var(--sl)) 1px 42%, var(--s) 42% 84%, color-mix(in srgb, var(--s) 72%, var(--se)) 84% 100%);
+          box-shadow: inset 0 0 0 1px var(--se), var(--sh); }
+  .selo.t2 { --s: #6bc96b; --sl: #a9e8a2; --se: #2c7a36; }
+  .selo.t3 { --s: #1fa5f5; --sl: #b6e6ff; --se: #0a5496; --sg: #ffffff4d; }
+  .selo.t4 { --s: #be66ff; --sl: #ebcaff; --se: #5c13a8; --sg: #ffffff66; --sh: 0 0 7px color-mix(in srgb, #be66ff 60%, transparent); }
+  .selo.t5 { --s: #ffc02e; --sl: #fff0b4; --se: #9a6210; --sg: #fffdf0a6; --sh: 0 0 7px #ffc02e66; }
+  /* A métrica da ordem fica acesa e as outras recuam, como no jogo. */
+  .caps[data-ordem="nota"] .selo:not(.sn), .caps[data-ordem="iv"] .selo:not(.siv), .caps[data-ordem="potencia"] .selo:not(.sp),
+  .caps[data-ordem="qualidade"] .selo:not(.sq), .caps[data-ordem="nivel"] .selo, .caps[data-ordem^="iv-"] .selo { opacity: .55; }
+  .ivstat { font: 700 9.5px Tahoma, Verdana, sans-serif; padding: 0 6px; border-radius: 4px; background: var(--caixa); box-shadow: inset 0 0 0 1.5px currentColor; }
+  .ivstat.p1 { color: #ff6b6b; } .ivstat.p2 { color: #ff9a3c; } .ivstat.p3 { color: #ffd93d; } .ivstat.p4 { color: #2ecc71; }
+  .ivstat.p5 { color: #7dff9a; text-shadow: 0 0 6px rgba(125, 255, 154, .6); }
+  .kv { display: grid; grid-template-columns: 1fr auto auto; gap: 1px 8px; font-size: 11px; background: var(--caixa); border: 2px solid var(--caixa-borda); border-radius: 5px; padding: 4px 6px; }
+  .kv .n { text-align: right; color: #fff; }
+  .kv .h { text-align: right; color: var(--t2); }
+  .kv .n.g { color: var(--good); } .kv .n.r { color: var(--bad); }
+  .shy { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 6px; }
+  .shy .tile b { color: var(--gold); }
+  .shy .ult { grid-column: 1 / -1; font-size: 11px; }
+  .shy .ult .ok { color: var(--good); } .shy .ult .fugiu { color: var(--bad); }
+
+  /* Shiny: o log do servidor no topo, a faixa dourada e a coluna da conta que capturou acesa. */
+  .aviso { margin: 0 0 8px; padding: 8px 12px; background: #ffd36b; color: #3b1f14; border: 2px solid #8a5a00; border-radius: 6px;
+           font-weight: 800; font-size: 13px; cursor: pointer; text-shadow: none; display: flex; align-items: center; gap: 8px; }
+  .aviso small { font-weight: 600; margin-left: auto; }
+  [hidden] { display: none !important; } /* o display:flex da faixa não pode anular o "escondido" */
+  #logshiny { margin: 0 0 8px; }
+  .log tr.meu td { color: var(--gold); }
+  .log .tipo { font-size: 10px; border-radius: 3px; padding: 0 4px; background: var(--roxo); color: #fff; }
+  .log .tipo.lendario { background: #2d6fc4; }
+  /* Shiny novo no log com ele fechado: a barra acende em dourado e diz quantos chegaram. */
+  #logshiny.novo:not([open]) { border-color: #ffd36b; box-shadow: 0 0 0 2px #ffd36b, 0 0 12px #ffd36b; animation: pulso 1s ease-in-out 6; }
+  #lognovos { background: #ffd36b; color: #3b1f14; border-radius: 4px; padding: 0 6px; font-size: 10px; text-shadow: none; }
+  .log tr.novo td { background: #ffd36b22; }
+  .pklink { background: none; border: 0; padding: 0; font: inherit; font-weight: 800; color: var(--gold); cursor: pointer; text-decoration: underline dotted; text-shadow: var(--sombra); }
+  .pklink:hover { text-decoration: underline; }
+
+  /* A ficha do pokémon (o link do nome no log), por cima do Painel. */
+  .modal { position: fixed; inset: 0; background: #000a; display: flex; align-items: center; justify-content: center; z-index: 10; padding: 16px; }
+  .ficha { width: min(560px, 100%); max-height: 100%; overflow: auto; }
+  .ficha .fhd { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .ficha .fhd h2 { margin: 0; font-size: 16px; font-weight: 800; color: #fff; flex: 1; min-width: 0; }
+  .ficha .fx { width: 26px; height: 26px; }
+  .ficha .ftopo { display: flex; gap: 10px; }
+  .ficha .fspr { width: 120px; height: 120px; flex: none; border-radius: 6px; background-color: var(--caixa2); position: relative; overflow: hidden; }
+  #fichaoficial { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; z-index: 11; background: transparent; }
+  .ficha .fcards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 6px; }
+  .ficha .fnota { margin-top: 6px; background: var(--caixa); border: 2px solid var(--caixa-borda); border-radius: 5px; padding: 4px 8px; display: flex; align-items: baseline; gap: 8px; }
+  .ficha .fnota b { font-size: 22px; color: #c9b8ff; }
+  .ficha .fnota span.fx2 { font-weight: 800; color: #c9b8ff; text-transform: uppercase; font-size: 11px; }
+  .ficha .fstats { display: grid; grid-template-columns: auto 1fr auto auto; gap: 3px 8px; align-items: center; margin-top: 8px; font-size: 11px;
+                   background: var(--caixa); border: 2px solid var(--caixa-borda); border-radius: 5px; padding: 6px 8px; }
+  .ficha .fstats .bar { height: 8px; }
+  .ficha .fstats .n { text-align: right; color: #fff; font-weight: 800; }
+  .ficha .fstats .iv { color: var(--good); font-size: 10px; }
+  /* "Vale a pena?": os anúncios do Mercado contra o pokémon em campo. Fica por baixo da ficha (que abre por cima). */
+  #valemodal, #quantomodal, #scoutmodal { z-index: 9; }
+  /* Scout: as notas S–D da forma (a espécie entre todas as formas finais do jogo). */
+  .vale .sgrau { display: inline-block; min-width: 26px; text-align: center; font-weight: 800; font-size: 15px; border-radius: 4px; padding: 1px 4px; color: #fff; text-shadow: var(--sombra); }
+  .vale .sgrau.S { background: #b8860b; box-shadow: 0 0 0 2px #ffd36b; } .vale .sgrau.A { background: #2f7d32; } .vale .sgrau.B { background: #2d6fc4; }
+  .vale .sgrau.C { background: #5f5e5a; } .vale .sgrau.D { background: #8f2d2d; }
+  .vale .vlim select { background: #1b1d24; border: 1px solid #3a3e48; border-radius: 4px; padding: 2px 4px; color: #fff; font: inherit; }
+  .vale .trava { color: #ff9a8a; font-size: 11px; }
+  /* "Quanto vale?": a lista dos pokémon da conta. */
+  .qlista { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px; max-height: 210px; overflow: auto; margin-bottom: 8px; }
+  .qpk { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; text-align: left; background: var(--caixa); border: 2px solid var(--caixa-borda);
+         border-radius: 5px; padding: 4px 8px; color: #fff; font: inherit; font-size: 12px; cursor: pointer; white-space: normal; }
+  .qpk:hover { filter: brightness(1.1); }
+  .qpk.on { border-color: #ffd36b; box-shadow: 0 0 0 1px #ffd36b; }
+  .vale { width: min(1180px, 100%); max-height: 100%; overflow: auto; }
+  .vale .fhd { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .vale .fhd h2 { margin: 0; font-size: 16px; font-weight: 800; color: #fff; flex: 1; min-width: 0; }
+  .vale .fx { width: 26px; height: 26px; }
+  .vale .vres { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; background: var(--caixa); border: 2px solid var(--caixa-borda);
+                border-radius: 5px; padding: 6px 10px; font-size: 12px; }
+  .vale .vres img, .vale .vpreco img, .vale .vdest img { width: 14px; height: 14px; vertical-align: -2px; image-rendering: pixelated; }
+  .vale .vdest { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 6px; margin-top: 8px; }
+  .vale .vcard { background: var(--caixa); border: 2px solid var(--caixa-borda); border-radius: 5px; padding: 6px 9px; font-size: 12px; }
+  .vale .vcard .t { font-size: 10px; font-weight: 800; text-transform: uppercase; color: var(--gold); }
+  .vale .vcard b.nm2 { display: block; color: #fff; font-size: 13px; margin: 2px 0; }
+  .vale .vbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 10px 0 6px; font-size: 11px; }
+  .vale .vbar .sep { width: 10px; }
+  .vale table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .vale th { text-align: left; font-size: 10px; text-transform: uppercase; color: var(--sub, #c9b8ff); padding: 4px 6px; position: sticky; top: 0; background: var(--caixa2); }
+  .vale td { padding: 5px 6px; border-top: 1px solid var(--caixa-borda); vertical-align: top; }
+  .vale tr.nao td { opacity: .55; }
+  .vale .vnota { display: inline-block; min-width: 38px; text-align: center; font-weight: 800; font-size: 15px; border-radius: 4px; padding: 1px 4px; color: #fff; text-shadow: var(--sombra); }
+  .vale .vnota.t3 { background: #b8860b; box-shadow: 0 0 0 2px #ffd36b; } .vale .vnota.t2 { background: #2f7d32; }
+  .vale .vnota.t1 { background: #5f5e5a; } .vale .vnota.t0 { background: #8f2d2d; }
+  .vale .ok { color: var(--good); } .vale .falta { color: #ff9a8a; }
+  .vale .chip2 { font-size: 10px; border-radius: 3px; padding: 0 4px; background: var(--roxo); color: #fff; margin-left: 3px; }
+  .vale .vprog { margin: 14px 0; } .vale .vprog .bar { height: 10px; margin-top: 6px; }
+  .vale .vnotas { font-size: 11px; margin-top: 10px; line-height: 1.45; }
+  .vale .vlim { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 8px; background: var(--caixa);
+                border: 2px solid var(--caixa-borda); border-radius: 5px; padding: 7px 10px; font-size: 12px; }
+  .vale .vlim label { display: inline-flex; align-items: center; gap: 5px; }
+  .vale .vlim input { width: 120px; background: #1b1d24; border: 1px solid #3a3e48; border-radius: 4px; padding: 2px 6px; color: #fff; font: inherit; }
+  .vale .vlim .btn { margin-left: auto; }
+  .vale .chip2.p5 { background: #b8860b; box-shadow: 0 0 0 1px #ffd36b; }
+  .vale .chip2.caro { background: #8f2d2d; }
+  .vale .chip2.evo { background: #2d6fc4; }
+  .vale .linha3 { font-size: 11px; color: #c9b8ff; margin-top: 1px; }
+  .vale .vdest .vcard.p5 { border-color: #ffd36b; }
+  .vale .vacoes { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
+  .vale .vacoes .btn { font-size: 10px; padding: 1px 6px; min-height: 0; white-space: nowrap; }
+  .vale .vacoes .btn.on { background: #b8860b; border-color: #ffd36b; color: #fff; }
+  /* O Painel não quebra linha por padrão; aqui as colunas quebram, para a tabela caber em telas menores. */
+  .vale td, .vale td .sub, .vale td .linha3, .vale .pklink, .vale .vcard, .vale .vcard .sub, .vale .vres span { white-space: normal; }
+  .vale td:first-child { width: 96px; } .vale td.vpreco { min-width: 120px; }
+  .col.brilho .hdbox { border-color: #ffd36b; box-shadow: 0 0 0 3px #ffd36b, 0 0 16px #ffd36b; animation: pulso 1s ease-in-out 3; }
+  @keyframes pulso { 50% { box-shadow: 0 0 0 3px #ffd36b, 0 0 28px #ffe9a8; } }
+  .selo-shiny { display: none; margin-left: 6px; color: #3b1f14; background: #ffd36b; border-radius: 3px; padding: 0 5px; font-size: 10px; text-shadow: none; }
+  .col.brilho .selo-shiny { display: inline; }
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>Painel</h1>
+  <span class="hint">As contas continuam caçando escondidas. Sessão e capturas são as das abas do próprio jogo.</span>
+  <label title="Ouro que a reposição nunca gasta, em todas as contas">Reserva de ouro <input id="reserva" type="number" min="0" step="100000" style="width:110px;background:#1b1d24;border:1px solid #3a3e48;border-radius:4px;padding:1px 4px"></label>
+  <button class="btn sec night" id="night" title="O tema escuro do jogo (o Night Mode das Configurações → HUD) no Painel">🌙 Night Mode</button>
+  <button class="btn sec" id="zerar" title="Aperta o RESET da Sessão do jogo em todas as contas">Reset da sessão (todas)</button>
+</div>
+<div class="aviso" id="aviso" hidden title="Clique para dispensar"></div>
+<details class="box" id="logshiny"><summary>Shinies capturados no servidor <span class="cnt" id="logcnt"></span><span id="lognovos" hidden></span></summary>
+  <div id="loglista" class="lista vazio">Nenhum aviso ainda (os avisos chegam quando alguém captura um shiny ou um lendário).</div></details>
+<div class="grid" id="grid"></div>
+<div class="modal" id="quantomodal" hidden><div class="box vale" id="quanto"></div></div>
+<div class="modal" id="valemodal" hidden><div class="box vale" id="vale"></div></div>
+<div class="modal" id="scoutmodal" hidden><div class="box vale" id="scout"></div></div>
+<div class="modal" id="fichamodal" hidden><div class="box ficha" id="ficha"></div></div>
+<iframe id="fichaoficial" sandbox="allow-same-origin" title="Ficha do pokémon" hidden></iframe>
+
+<script>
+'use strict';
+const host = window.chrome?.webview;
+const br = new Intl.NumberFormat('pt-BR');
+const N = (v) => br.format(Math.round(v ?? 0));
+function big(v) {
+  const a = Math.abs(v ?? 0), s = v < 0 ? '−' : '';
+  if (a >= 1e9) return s + (a / 1e9).toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + ' bi';
+  if (a >= 1e6) return s + (a / 1e6).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' M';
+  if (a >= 1e4) return s + Math.round(a / 1e3) + ' mil';
+  return s + N(a);
+}
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const pct = (e) => (e && e.xpProximo > e.xpNivel) ? Math.min(1, Math.max(0, (e.xp - e.xpNivel) / (e.xpProximo - e.xpNivel))) : 0;
+const TIPOS = { NORMAL: '#888780', FIRE: '#d85a30', WATER: '#378add', GRASS: '#3b6d11', ELECTRIC: '#ba7517', ICE: '#1d9e75',
+  FIGHTING: '#a32d2d', POISON: '#534ab7', GROUND: '#854f0b', FLYING: '#7f77dd', PSYCHIC: '#d4537e', BUG: '#639922',
+  ROCK: '#5f5e5a', GHOST: '#3c3489', DRAGON: '#26215c', DARK: '#444441', STEEL: '#5f5e5a', FAIRY: '#d4537e' };
+const REGIAO = { kanto: 'Kanto', johto: 'Johto', outland: 'Outland', orre: 'Orre', hoenn: 'Hoenn', sinnoh: 'Sinnoh', unova: 'Unova', kalos: 'Kalos', alola: 'Alola', galar: 'Galar', paldea: 'Paldea' };
+const regiao = (r) => REGIAO[r] ?? (r ? r[0].toUpperCase() + r.slice(1) : '');
+const enviar = (m) => host?.postMessage(m);
+
+// O Night Mode do Painel (o tema escuro do jogo): lembrado neste computador.
+function aplicarNight(ligado) {
+  document.documentElement.classList.toggle('night', ligado);
+  const b = document.getElementById('night');
+  if (b) { b.textContent = ligado ? '☀️ Modo claro' : '🌙 Night Mode'; b.setAttribute('aria-pressed', String(ligado)); }
+  try { localStorage.setItem('tema.night', ligado ? '1' : '0'); } catch { /* sem armazenamento */ }
+}
+aplicarNight((() => { try { return localStorage.getItem('tema.night') === '1'; } catch { return false; } })());
+document.getElementById('night').addEventListener('click', () => aplicarNight(!document.documentElement.classList.contains('night')));
+
+// Lembra quais seções ficaram abertas (só neste computador; se não der, abre o padrão).
+const lembrar = { get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v === '1'; } catch { return d; } },
+                  set(k, v) { try { localStorage.setItem(k, v ? '1' : '0'); } catch { /* sem armazenamento */ } } };
+
+const contas = [];   // estado por coluna: { el, dados, cfg, hunts, ordem }
+const grid = document.getElementById('grid');
+
+function secao(i, chave, titulo, abertaPadrao, corpo) {
+  const aberta = lembrar.get(`sec.${i}.${chave}`, abertaPadrao);
+  return `<details class="box" data-sec="${chave}" ${aberta ? 'open' : ''}><summary>${titulo}</summary>${corpo}</details>`;
+}
+
+/** Quantos blocos cada coluna tem: as linhas do subgrid que alinha as contas (o "span 9" do CSS). */
+const LINHAS = 9;
+
+function criarColuna(i) {
+  const el = document.createElement('div');
+  el.className = 'col';
+  el.innerHTML = `
+    <div class="hdbox"><div class="hd"><div class="lv" data-k="lv">–</div>
+      <div style="min-width:0"><div class="nm"><span class="dot" data-k="dot"></span><span data-k="nome">Conta ${i + 1}</span><span class="selo-shiny">✦ SHINY!</span></div><div class="sub" data-k="nick">esperando o jogo…</div></div>
+      <span class="pill ok" data-k="pill" hidden></span></div>
+    <div class="moedas" data-k="moedas" hidden>
+      <span class="moeda" title="Ouro"><img data-k="icouro" alt=""><b data-k="ouro">–</b></span>
+      <span class="moeda" title="Diamantes"><img data-k="icdiamante" alt=""><b data-k="diamantes">–</b></span>
+      <span class="moeda" title="Gemas"><img data-k="icgema" alt=""><b data-k="gemas">–</b></span></div>
+    <div style="margin-top:6px"><div class="sub" data-k="trlbl">Treinador</div><div class="bar"><i data-k="trbar" style="width:0;background:var(--blue)"></i></div></div>
+    <div class="atencao" data-k="atencao" hidden></div></div>
+    <div class="box menujogo" data-k="menu"><span class="vazio">esperando o jogo…</span></div>
+    <div class="box emcampo" data-acao-ficha title="Clique para abrir a ficha do pokémon (a mesma janela do jogo)"><div class="lbl">Em campo</div>
+      <div class="campo"><div class="anim" data-k="anim" hidden></div><img class="retrato" data-k="retrato" alt="" hidden>
+        <div style="flex:1;min-width:0"><div style="display:flex;justify-content:space-between;gap:6px"><span class="nm" data-k="pk">—</span><span class="sub" data-k="pklv"></span></div>
+          <div data-k="tipos"></div></div></div>
+      <div class="bar hp" style="margin-top:5px"><i data-k="hpbar" style="width:0"></i><span data-k="hptxt"></span></div>
+      <div class="bar" style="margin-top:3px"><i data-k="pkxp" style="width:0;background:var(--blue)"></i></div>
+      <div class="sub" data-k="pkxptxt" style="margin-top:3px"></div></div>
+    <div class="box"><div class="lbl">Hunt</div><div data-k="hunt" class="sub">—</div>
+      <div class="acts" style="margin-top:5px">
+        <button class="btn hbtn" data-acao="hunt" data-k="bthunt"><span>Melhor hunt</span><small data-k="bthuntsub">/hunt calculando…</small></button>
+        <button class="btn hbtn" data-acao="farm" data-k="btfarm"><span>Melhor farm</span><small data-k="btfarmsub">/hunt calculando…</small></button>
+      </div>
+      <div class="sub" data-k="sugnota" style="margin-top:3px"></div>
+      <div class="msg" data-k="msg"></div></div>
+    <div class="tiles">
+      <div class="bxp" data-k="bxp" hidden title="O Bônus de XP do jogo (o número do servidor). Os bônus se multiplicam entre si. Verde = valendo; apagado = não está valendo agora.">
+        <div class="bxp-total"><span class="sub">Bônus de XP</span><span data-k="bxptotal"></span></div>
+        <div class="chips" data-k="bxpchips"></div><div class="bxp-off" data-k="bxpoff"></div></div>
+      <div class="tile"><span class="sub">XP treinador/h</span><b data-k="xph">–</b></div>
+      <div class="tile"><span class="sub">Gold/h</span><b data-k="ouroh" class="o">–</b></div>
+      <div class="tile"><span class="sub">Lucro líquido</span><b data-k="lucro">–</b></div>
+      <div class="tile"><span class="sub">Capturas na sessão</span><b data-k="capt">–</b></div>
+    </div>
+    ${secao(i, 'auto', 'Automações do jogo', true, `<div data-k="auto"></div>`)}
+    ${secao(i, 'sessao', 'Sessão <span class="cnt" data-k="tempo"></span>', true, `
+      <div data-k="sessao" class="vazio">—</div>
+      <div data-k="sessaoshiny"></div><div data-k="sessaodrops"></div><div data-k="sessaocustos"></div><div data-k="sessaototal"></div>
+      <button class="btn sec" data-acao="resetSessao" style="width:100%;margin-top:5px" title="Aperta o RESET da aba Sessão do jogo">Reset da sessão</button>`)}
+    <div class="acts">
+      <button class="btn sec" data-acao="repor" title="Compra agora a quantidade definida (pede confirmação)">Repor agora</button>
+      <button class="btn sec" data-acao="abrir" title="Abre esta conta numa janela própria (o Painel fica onde está)">Abrir conta</button>
+      <button class="btn" data-vale title="Vale a pena comprar? Lê os anúncios de pokémon do Mercado e simula cada um contra o seu pokémon em campo (só lê; não compra nada)">🔎 Vale a pena?</button>
+      <button class="btn" data-quanto title="Quanto vale? Quanto um pokémon da conta vale no RMT, pelas vendas dos últimos 30 dias (só lê o Mercado)">💰 Quanto vale?</button>
+      <button class="btn" data-scout style="grid-column:span 2" title="Scout: o potencial dos pokémon à venda no Nv 1500, para PvE e PvP, com as megas e o custo das pedras (só lê o Mercado, quando você pede)">🧭 Scout</button>
+    </div>
+    ${secao(i, 'capturas', 'Histórico de capturas <span class="cnt" data-k="captcnt"></span>', false, `
+      <div class="ordens" data-k="ordens">
+        <button class="ord" data-ordem="recentes">Recentes</button><button class="ord" data-ordem="nota">Nota</button>
+        <button class="ord" data-ordem="iv">IV</button><button class="ord" data-ordem="potencia">Potência</button>
+        <button class="ord" data-ordem="qualidade">Qualidade</button><button class="ord" data-ordem="nivel">Nível</button>
+      </div>
+      <select class="sel" data-k="ivstat" hidden>
+        <option value="iv">IV total</option><option value="hp">IV de HP</option><option value="atk">IV de Atk</option>
+        <option value="def">IV de Def</option><option value="spAtk">IV de SpAtk</option><option value="spDef">IV de SpDef</option>
+        <option value="speed">IV de Speed</option></select>
+      <div data-k="captlist" class="vazio lista" style="margin-top:4px">—</div>
+      <button class="btn sec" data-acao="limparCapturas" style="width:100%;margin-top:5px" title="Aperta o Limpar da aba Capturas do jogo">Limpar histórico de capturas</button>`)}`;
+  if (el.children.length !== LINHAS) console.warn('[Painel] a coluna tem', el.children.length, 'blocos; LINHAS =', LINHAS);
+  const k = (n) => el.querySelector(`[data-k="${n}"]`);
+  // Fluidez: com a atualização a cada segundo, cada bloco só é redesenhado quando o conteúdo muda de
+  // verdade (redesenhar igual fazia as listas e os chips "piscarem" e perderem o mouse em cima).
+  const html = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+  for (const node of el.querySelectorAll('[data-k]')) {
+    Object.defineProperty(node, 'innerHTML', {
+      get() { return html.get.call(this); },
+      set(v) { if (this._ultimo === v) return; this._ultimo = v; html.set.call(this, v); },
+    });
+  }
+  // A ordem das capturas, como no jogo: tocar na ordem acesa inverte o sentido (maior ↔ menor).
+  const c = { el, k, dados: null, cfg: {}, hunts: null, ordem: 'recentes', sentido: 'desc', ivstat: 'iv' };
+  try {
+    const o = JSON.parse(localStorage.getItem(`ordem.${i}`) ?? 'null');
+    if (o) Object.assign(c, { ordem: o.ordem ?? c.ordem, sentido: o.sentido ?? c.sentido, ivstat: o.ivstat ?? c.ivstat });
+  } catch { /* padrão */ }
+  k('ivstat').value = c.ivstat;
+
+  el.addEventListener('toggle', (ev) => {
+    const d = ev.target;
+    if (d.tagName !== 'DETAILS') return;
+    lembrar.set(`sec.${i}.${d.dataset.sec}`, d.open);
+    if (d.open && d.dataset.sec === 'custom') pedirHunts(i);
+    if (d.open && d.dataset.sec === 'capturas') desenharCapturas(i);
+  }, true);
+  el.addEventListener('click', (ev) => {
+    const mj = ev.target.closest('.mj');
+    if (mj) { enviar({ t: 'menuJogo', i, modal: mj.dataset.modal }); mensagem(i, `Abrindo ${mj.textContent.trim()} na janela da conta…`, false, 8000); return; }
+    if (ev.target.closest('[data-vale]')) { abrirVale(i); return; }
+    if (ev.target.closest('[data-quanto]')) { abrirQuanto(i); return; }
+    if (ev.target.closest('[data-scout]')) { abrirScout(i); return; }
+    if (ev.target.closest('[data-acao-ficha]') && c.dados?.pronto) {
+      abrirFicha('<div class="sub">Abrindo a ficha…</div>');
+      fichaPedida = { nick: null, pid: null, conta: i };
+      enviar({ t: 'fichaPropria', i });
+      return;
+    }
+    const reg = ev.target.closest('.reg');
+    if (reg) { c.regSel = reg.dataset.reg; desenharCustom(i); return; }
+    const hrow = ev.target.closest('.hrow');
+    if (hrow) { c.huntSel = hrow.dataset.slug; desenharCustom(i); return; }
+    const ord = ev.target.closest('.ord');
+    if (ord) {
+      if (c.ordem === ord.dataset.ordem) c.sentido = c.sentido === 'desc' ? 'asc' : 'desc';
+      else { c.ordem = ord.dataset.ordem; c.sentido = 'desc'; }
+      salvarOrdem(i);
+      desenharCapturas(i);
+      return;
+    }
+    const b = ev.target.closest('[data-acao]');
+    if (b) {
+      const acao = b.dataset.acao;
+      if (acao === 'custom') {
+        if (!c.huntSel) { mensagem(i, 'Escolha a hunt na lista primeiro.', true); return; }
+        enviar({ t: 'acao', i, acao, slug: c.huntSel });
+      } else enviar({ t: 'acao', i, acao });
+      return;
+    }
+    const chip = ev.target.closest('.achip');
+    if (chip) {
+      // Igual ao jogo: tocar liga/desliga; quem liga entra no fim da fila de prioridade.
+      const campo = chip.dataset.chip, id = Number(chip.dataset.id);
+      const atuais = c.auto?.[campo] ?? [];
+      mudarAuto(i, { [campo]: atuais.includes(id) ? atuais.filter((x) => x !== id) : [...atuais, id] });
+      return;
+    }
+    const tg = ev.target.closest('.tg');
+    if (tg?.dataset.auto && !tg.classList.contains('dis')) {
+      mudarAuto(i, { [tg.dataset.auto]: !tg.querySelector('.sw').classList.contains('on') });
+    } else if (tg?.dataset.cfg === 'autoRestock') {
+      c.cfg = { ...c.cfg, autoRestock: !c.cfg.autoRestock };
+      aplicarConfig(i); // na hora; o deck confirma em seguida
+      enviar({ t: 'cfg', i, campo: 'autoRestock', valor: c.cfg.autoRestock });
+    }
+  });
+  el.addEventListener('change', (ev) => {
+    const t = ev.target;
+    if (t.dataset.cfg) enviar({ t: 'cfg', i, campo: t.dataset.cfg, valor: Math.max(0, Math.round(Number(t.value) || 0)) });
+    else if (t.dataset.k === 'limiar') mudarAuto(i, { hpLimiar: Number(t.value) / 100 });
+    else if (t.dataset.k === 'ivstat') { c.ivstat = t.value; salvarOrdem(i); desenharCapturas(i); }
+  });
+  el.addEventListener('input', (ev) => {
+    if (ev.target.dataset.k === 'limiar') k('limiartxt').textContent = `${ev.target.value}%`;
+  });
+  grid.appendChild(el);
+  contas[i] = c;
+}
+
+// ---- shiny: log do servidor e destaque quando a captura é sua ----------------------------------
+// As quatro contas recebem os mesmos avisos globais: juntam-se aqui, sem repetir.
+const avisos = new Map();
+const logEl = document.getElementById('logshiny');
+logEl.open = lembrar.get('sec.logshiny', false);
+logEl.addEventListener('toggle', () => lembrar.set('sec.logshiny', logEl.open));
+
+function meusNicks() {
+  return new Map(contas.filter((c) => c?.dados?.nick).map((c, i) => [c.dados.nick.toLowerCase(), contas.indexOf(c)]));
+}
+
+// Os avisos que já existiam quando o Painel abriu não contam como novos.
+const painelAbertoEm = Date.now();
+const vistos = new Set();
+// O que ficou guardado da última vez (já visto).
+try {
+  for (const a of JSON.parse(localStorage.getItem('log.avisos') ?? '[]')) {
+    if (!a?.chave) continue;
+    avisos.set(a.chave, { ...a, conta: null });
+    vistos.add(a.chave);
+  }
+} catch { /* sem armazenamento */ }
+if (avisos.size) desenharLog();
+logEl.addEventListener('toggle', () => { if (logEl.open) marcarVistos(); });
+
+function marcarVistos() {
+  for (const k of avisos.keys()) vistos.add(k);
+  logEl.classList.remove('novo');
+  document.getElementById('lognovos').hidden = true;
+  // A linha nova fica marcada por alguns segundos depois de aberta, para achar o que chegou.
+  setTimeout(() => { for (const tr of document.querySelectorAll('#loglista tr.novo')) tr.classList.remove('novo'); }, 8000);
+}
+
+function guardarLog() {
+  // Fica só com os 50 mais novos (na tela e no armazenamento).
+  const manter = [...avisos.values()].sort((a, b) => b.quando - a.quando).slice(0, 50);
+  if (manter.length < avisos.size) { const ks = new Set(manter.map((a) => a.chave)); for (const k of avisos.keys()) if (!ks.has(k)) avisos.delete(k); }
+  try { localStorage.setItem('log.avisos', JSON.stringify([...avisos.values()].sort((a, b) => b.quando - a.quando).slice(0, 50))); } catch { /* sem armazenamento */ }
+}
+
+function receberAvisos(lista, conta) {
+  let novos = false;
+  for (const a of lista ?? []) {
+    const chave = `${a.tipo}|${a.nick}|${a.nome}|${Math.round(a.quando / 15000)}`;
+    const ja = avisos.get(chave);
+    if (!ja) {
+      avisos.set(chave, { ...a, chave, conta });
+      if (a.quando < painelAbertoEm || logEl.open) vistos.add(chave);
+      novos = true;
+    } else if (a.pokemonId && !ja.pokemonId) { ja.pokemonId = a.pokemonId; ja.conta = conta; novos = true; }
+  }
+  if (!novos) return;
+  guardarLog();
+  desenharLog();
+}
+
+function desenharLog() {
+  const naoVistos = [...avisos.keys()].filter((k) => !vistos.has(k)).length;
+  logEl.classList.toggle('novo', naoVistos > 0);
+  const selo = document.getElementById('lognovos');
+  selo.hidden = !naoVistos;
+  selo.textContent = naoVistos === 1 ? '1 NOVO!' : `${naoVistos} NOVOS!`;
+  const nicks = meusNicks();
+  const xs = [...avisos.values()].sort((a, b) => b.quando - a.quando).slice(0, 50);
+  // Do dia: só a hora; de antes (o log guardado): o dia também.
+  const hoje = new Date().toDateString();
+  const hora = (t) => new Date(t).toLocaleString('pt-BR', new Date(t).toDateString() === hoje
+    ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  document.getElementById('logcnt').textContent = `· ${xs.length}`;
+  const listaEl = document.getElementById('loglista');
+  listaEl.className = 'lista log';
+  listaEl.innerHTML = `<table>${xs.map((a) => `<tr class="${nicks.has(a.nick.toLowerCase()) ? 'meu' : ''}${vistos.has(a.chave) ? '' : ' novo'}"><td class="n sub">${hora(a.quando)}</td>` +
+    `<td><span class="tipo ${a.tipo}">${a.tipo === 'lendario' ? 'lendário' : a.ovo ? 'shiny (ovo)' : 'shiny'}</span></td>` +
+    `<td class="nome">${esc(a.nick)} capturou ${a.pokemonId
+      ? `<button class="pklink" data-nick="${esc(a.nick)}" data-pid="${a.pokemonId}" data-conta="${a.conta ?? ''}" title="Abrir a ficha">${esc(a.nome)}</button>`
+      : `<b class="shiny" title="Sem o link da ficha (o aviso chegou sem o id do pokémon)">${esc(a.nome)}</b>`}</td></tr>`).join('')}</table>`;
+  // Shiny seu (o aviso do servidor com o nick de uma das contas): destaca (só o que chegou agora).
+  for (const a of xs) {
+    if (a.quando < painelAbertoEm) continue;
+    const i = nicks.get(a.nick.toLowerCase());
+    if (i !== undefined && a.tipo === 'shiny') destacarShiny(i, a.nome, a.quando);
+  }
+}
+
+// ---- a ficha do pokémon (o link do nome no log, como no chat do jogo) --------------------------
+const FAIXAS = { 'extremamente-fraco': 'Extremamente fraco', fraco: 'Fraco', mediano: 'Mediano', razoavel: 'Razoável', bom: 'Bom',
+  forte: 'Forte', poderoso: 'Poderoso', mitico: 'Mítico', legendario: 'Lendário', divino: 'Divino' };
+const STATS = [['hp', 'HP'], ['atk', 'ATK'], ['def', 'DEF'], ['spAtk', 'SP.ATK'], ['spDef', 'SP.DEF'], ['speed', 'SPD']];
+const fichaModal = document.getElementById('fichamodal'), fichaEl = document.getElementById('ficha');
+let fichaSprite = null;
+let fichaPedida = null; // { nick, pid, conta }: de quem é a ficha aberta (os botões dela abrem na conta)
+
+function abrirFicha(html) {
+  fichaEl.innerHTML = `<div class="fhd"><h2 data-f="titulo">Ficha</h2><button class="btn fx" data-f="fechar" title="Fechar (Esc)">×</button></div>${html}`;
+  fichaModal.hidden = false;
+}
+function fecharFicha() {
+  fichaPedida = null;
+  fichaModal.hidden = true; fichaEl.innerHTML = ''; fichaSprite = null;
+  fichaOficial.hidden = true; fichaOficial.onload = null; fichaOficial.removeAttribute('srcdoc');
+}
+fichaModal.addEventListener('click', (ev) => { if (ev.target === fichaModal || ev.target.closest('[data-f="fechar"]')) fecharFicha(); });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !fichaModal.hidden) fecharFicha(); });
+document.getElementById('loglista').addEventListener('click', (ev) => {
+  const b = ev.target.closest('.pklink');
+  if (!b) return;
+  abrirFicha('<div class="sub">Pedindo a ficha ao servidor…</div>');
+  const conta = b.dataset.conta === '' ? -1 : Number(b.dataset.conta);
+  fichaPedida = { nick: b.dataset.nick, pid: Number(b.dataset.pid), conta };
+  enviar({ t: 'ficha', i: conta, nick: b.dataset.nick, pid: Number(b.dataset.pid) });
+});
+
+// ---- "Vale a pena?" ---------------------------------------------------------------------------
+// O deck lê o Mercado dentro do limite de preço e simula cada anúncio, com o motor do /hunt da conta,
+// contra o pokémon em campo (ver ValeApena.js). O resultado de cada conta fica guardado até a próxima
+// análise; reabrir mostra o último. Os limites ficam guardados por conta, neste computador.
+const valeModal = document.getElementById('valemodal'), valeEl = document.getElementById('vale');
+const valeDados = [], valeRodando = [], valeProg = [], valeErro = [];
+let valeConta = -1;
+const valeVista = { ordem: 'nota', moeda: 'todas', soVale: true, soP5: false };
+try { Object.assign(valeVista, JSON.parse(localStorage.getItem('vale.vista') ?? '{}')); } catch { /* padrão */ }
+const FASES_VALE = {
+  especies: 'Lendo a grade de espécies do Mercado', anuncios: 'Lendo os anúncios dentro do limite',
+  nivel: 'Simulando os mais fortes no seu nível', subida: 'Simulando a subida (com as evoluções)',
+};
+const ROTULO_STAT = { atk: 'Atk', spAtk: 'SpAtk' };
+
+/** O limite guardado da conta: { orb, gold } com null = sem limite. */
+function limiteVale(i) {
+  try { const l = JSON.parse(localStorage.getItem(`vale.limite.${i}`) ?? 'null'); if (l) return l; } catch { /* padrão */ }
+  return { orb: null, gold: null };
+}
+function lerLimiteDaTela() {
+  const ler = (k) => { const v = valeEl.querySelector(`[data-vlim="${k}"]`)?.value.replace(/\D/g, '') ?? ''; return v === '' ? null : Number(v); };
+  return { orb: ler('orb'), gold: ler('gold') };
+}
+
+function horasTxt(h) {
+  if (h == null || !Number.isFinite(h)) return '—';
+  if (h < 0.02) return 'na hora';
+  if (h < 1) return Math.max(1, Math.round(h * 60)) + ' min';
+  if (h < 48) return h.toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' h';
+  return (h / 24).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' dias';
+}
+const dec = (v, c = 1) => v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toLocaleString('pt-BR', { minimumFractionDigits: c, maximumFractionDigits: c });
+const tierVale = (n) => n >= 7.5 ? 3 : n >= 5.5 ? 2 : n >= 4.5 ? 1 : 0;
+
+function abrirVale(i) {
+  valeConta = i;
+  valeModal.hidden = false;
+  desenharVale();
+}
+function analisarVale() {
+  const i = valeConta;
+  if (i < 0 || valeRodando[i]) return;
+  const limite = lerLimiteDaTela();
+  try { localStorage.setItem(`vale.limite.${i}`, JSON.stringify(limite)); } catch { /* sem armazenamento */ }
+  valeRodando[i] = true; valeProg[i] = null; valeErro[i] = null;
+  enviar({ t: 'valeApena', i, limite });
+  desenharVale();
+}
+function fecharVale() { valeConta = -1; valeModal.hidden = true; valeEl.innerHTML = ''; }
+valeModal.addEventListener('click', (ev) => {
+  if (ev.target === valeModal || ev.target.closest('[data-v="fechar"]')) { fecharVale(); return; }
+  if (ev.target.closest('[data-v="analisar"]')) { analisarVale(); return; }
+  const ab = ev.target.closest('[data-vabrir]');
+  if (ab) { enviar({ t: 'valeAbrir', i: valeConta, id: Number(ab.dataset.vabrir) }); return; }
+  const fv = ev.target.closest('[data-vfav]');
+  if (fv) {
+    const d = valeDados[valeConta];
+    const ativo = !(d?.favoritos ?? []).map(String).includes(fv.dataset.vfav);
+    fv.disabled = true;
+    enviar({ t: 'valeFavoritar', i: valeConta, id: Number(fv.dataset.vfav), ativo });
+    return;
+  }
+  const o = ev.target.closest('[data-vo]');
+  if (o) {
+    const [campo, valor] = o.dataset.vo.split(':');
+    valeVista[campo] = valor === undefined ? !valeVista[campo] : valor;
+    try { localStorage.setItem('vale.vista', JSON.stringify(valeVista)); } catch { /* sem armazenamento */ }
+    desenharVale();
+    return;
+  }
+  // A ficha do anúncio: com os dados que o próprio anúncio traz (o servidor não manda pelo chat a ficha de
+  // pokémon anunciado), na hora.
+  const b = ev.target.closest('.pklink[data-vid]');
+  const x = b && valeDados[valeConta]?.candidatos.find((y) => String(y.id) === b.dataset.vid);
+  if (x?.ficha) {
+    // A ficha OFICIAL do jogo (o deck abre o anúncio na conta, aperta o "Ver ficha" e copia); se não der,
+    // a desenhada com os dados do anúncio.
+    abrirFicha('<div class="sub">Abrindo a ficha do jogo…</div>');
+    fichaPedida = { nick: null, pid: null, conta: valeConta, anuncio: Number(x.id), local: x.ficha };
+    enviar({ t: 'fichaAnuncio', i: valeConta, id: Number(x.id), look: x.ficha.look ?? null });
+  }
+});
+valeModal.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.matches('[data-vlim]')) analisarVale(); });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !valeModal.hidden && fichaModal.hidden) fecharVale(); });
+
+/** O ganho por moeda gasta: quanto o XP/h sobe (no seu nível) por 1.000 gemas ou por 1 M de ouro. */
+const porMoeda = (x) => x.potencial > 1 && x.preco > 0 ? (x.potencial - 1) / (x.preco / (x.moeda === 'orb' ? 1000 : 1e6)) : 0;
+const eGema = (x) => x.moeda === 'orb';
+
+function desenharVale() {
+  if (valeConta < 0) return;
+  const i = valeConta, c = contas[i], d = valeDados[i];
+  // A caixa do limite não é redesenhada enquanto se digita nela (o progresso chega a cada passo).
+  const foco = document.activeElement?.dataset?.vlim;
+  const digitado = foco ? { k: foco, v: document.activeElement.value, pos: document.activeElement.selectionStart } : null;
+  const nome = c?.k('nome').textContent || `Conta ${i + 1}`;
+  const icone = (m) => { const src = m === 'orb' ? c?.dados?.moedas?.gema : c?.dados?.moedas?.ouro; return src ? `<img src="${esc(src)}" alt="">` : ''; };
+  const nomeMoeda = (m) => m === 'orb' ? 'gemas' : 'ouro';
+  const valor = (x) => x.moeda === 'orb' ? N(x.preco) : big(x.preco);
+  const lim = limiteVale(i);
+  let h = `<div class="fhd"><h2>🔎 Vale a pena comprar? · ${esc(nome)}</h2><button class="btn fx" data-v="fechar" title="Fechar (Esc)">×</button></div>`;
+  h += `<div class="vlim"><b>Limite por anúncio</b>`
+    + `<label>${icone('orb')} <input data-vlim="orb" inputmode="numeric" placeholder="sem limite" value="${lim.orb ?? ''}"> gemas</label>`
+    + `<label>${icone('gold')} <input data-vlim="gold" inputmode="numeric" placeholder="sem limite" value="${lim.gold ?? ''}"> de ouro</label>`
+    + `<span class="sub">vazio = sem limite · 0 = não comprar nessa moeda</span>`
+    + `<button class="btn" data-v="analisar" ${valeRodando[i] ? 'disabled' : ''}>${valeRodando[i] ? 'Analisando…' : d ? '↻ Analisar de novo' : '🔎 Analisar o Mercado'}</button></div>`;
+  if (valeRodando[i]) {
+    const p = valeProg[i];
+    const frac = p?.total ? p.feitos / p.total : 0;
+    h += `<div class="vprog"><div class="sub">${esc(FASES_VALE[p?.fase] ?? 'Começando')}${p?.total ? ` · ${p.feitos}/${p.total}` : ''}…</div>`
+      + `<div class="bar"><i style="width:${Math.round(frac * 100)}%;background:var(--blue)"></i></div>`
+      + '<div class="sub" style="margin-top:6px">A conta continua caçando enquanto isso. Lê o Mercado com calma, no ritmo da Rotom Sniper (uma consulta a cada 1,4 s, para não pesar no servidor), e simula cada anúncio: uns 3 a 5 minutos.</div></div>';
+  } else if (!d && !valeErro[i]) {
+    h += '<div class="sub" style="margin:10px 2px">Defina o quanto quer gastar por pokémon e aperte <b>Analisar o Mercado</b>. O deck lê os anúncios de pokémon dentro do limite e simula cada um contra o seu pokémon em campo — só lê, não compra nada.</div>';
+  }
+  if (valeErro[i]) h += `<div class="msg err">${esc(valeErro[i])}</div>`;
+  if (d) {
+    const m = d.meu, cart = d.carteira;
+    const saldo = (x) => eGema(x) ? cart.gemas : cart.ouro;
+    const cabe = (x) => x.preco <= saldo(x);
+    const limTxt = (v, mo) => v == null ? 'sem limite' : v === 0 ? 'não usar' : mo === 'orb' ? `até ${N(v)}` : `até ${big(v)}`;
+    h += `<div class="vres"><span>Seu pokémon: <b>${m.shiny ? '✨ ' : ''}${esc(m.nome)}</b> Nv ${N(m.nivel)} · P${m.potencia}${m.golpes600 != null ? ` · ${m.golpes600} golpe${m.golpes600 === 1 ? '' : 's'} de 600` : ''}</span>`
+      + `<span><b>${big(m.xpH)}</b> XP/h${m.hunt ? ` em ${esc(m.hunt.nome)}` : ''}</span>`
+      + (d.tetoNivel ? `<span title="O jogo só leva a campo pokémon até 5 níveis acima do treinador; o deck só lê anúncios até esse nível">Treinador Nv ${N(d.treinador)} · pokémon até <b>Nv ${N(d.tetoNivel)}</b></span>` : '')
+      + `<span>Carteira: ${icone('orb')} <b>${N(cart.gemas)}</b> · ${icone('gold')} <b>${big(cart.ouro)}</b></span>`
+      + `<span class="sub">limite: ${icone('orb')} ${limTxt(d.limite?.orb, 'orb')} · ${icone('gold')} ${limTxt(d.limite?.gold, 'gold')} · analisado às ${new Date(d.em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span></div>`;
+
+    // A análise: os destaques.
+    const vale = d.candidatos.filter((x) => x.nota >= 5.5);
+    const melhor = (lista, f) => lista.reduce((a, b) => (a == null || f(b) > f(a) ? b : a), null);
+    const cards = [];
+    const usados = new Set();
+    // Cada destaque escolhe entre os que ainda não apareceram em outro (o mesmo pokémon não ocupa dois cards).
+    const card = (titulo, lista, f, txt, classe = '') => {
+      const x = melhor(lista.filter((y) => !usados.has(y)), f);
+      if (!x) return;
+      usados.add(x);
+      cards.push({ titulo, x, txt, classe });
+    };
+    const pagaTxt = (x) => x.empate ? (x.horasRetorno != null && x.horasRetorno > 0.02 ? `se paga em ${horasTxt(x.horasRetorno)}` : 'rende mais já na compra') : '';
+    card('🏆 O melhor upgrade', vale, (x) => x.nota * 1e6 - x.preco / (eGema(x) ? 1 : 1000), (x) => `nota ${dec(x.nota)} · ×${dec(x.potencial, 2)} de XP/h no seu nível · ${pagaTxt(x)}`);
+    card('💎 Mais retorno por gema', vale.filter(eGema), porMoeda, (x) => `+${dec((x.potencial - 1) * 100, 0)}% de XP/h por ${N(x.preco)} gemas · ${pagaTxt(x)}`);
+    card('🪙 Mais retorno por ouro', vale.filter((x) => !eGema(x)), porMoeda, (x) => `+${dec((x.potencial - 1) * 100, 0)}% de XP/h por ${big(x.preco)} de ouro · ${pagaTxt(x)}`);
+    card('⚡ Se paga mais rápido', vale.filter((x) => x.horasRetorno != null && x.horasRetorno > 0.02), (x) => -x.horasRetorno, (x) => `${pagaTxt(x)} · ×${dec(x.potencial, 2)} de XP/h`);
+    card('✅ O melhor que dá para comprar agora', vale.filter(cabe), (x) => x.nota, (x) => `nota ${dec(x.nota)} · ${pagaTxt(x)}`);
+    card('⭐ P5 em destaque', d.candidatos.filter((x) => x.potencia >= 5), (x) => x.nota, (x) =>
+      `nota ${dec(x.nota)} · ×${dec(x.potencial, 2)} — a P5 hoje dá ×${dec(x.multPotencia ?? 2, 2)} nos stats, e os devs estão revendo a potência: pode ficar mais forte`, 'p5');
+    h += cards.length
+      ? '<div class="vdest">' + cards.map(({ titulo, x, txt, classe }) => `<div class="vcard ${classe}"><div class="t">${titulo}</div><b class="nm2">${x.shiny ? '✨ ' : ''}${esc(x.nome)} <span class="sub">Nv ${N(x.nivel)}${x.evolucoes?.length ? ` → ${esc(x.final)}` : ''}</span></b>`
+          + `<div>${txt(x)}</div><div class="sub">${icone(x.moeda)} ${valor(x)} ${nomeMoeda(x.moeda)} · P${x.potencia} · Q ${dec(x.qualidade, 2)} · IV útil ${x.ivUtil ? `${x.ivUtil.valor}/96` : '—'}</div></div>`).join('') + '</div>'
+      : `<div class="vdest"><div class="vcard"><div class="t">Análise</div>Nenhum anúncio dentro do limite supera o seu ${esc(m.nome)} de um jeito que valha a compra agora. O melhor que o limite compra rende ×${dec(d.teto, 2)} o seu.</div></div>`;
+
+    // A lista.
+    const chip = (campo, valor, rot) => `<button class="ord${valeVista[campo] === valor ? ' on' : ''}" data-vo="${campo}:${valor}">${rot}</button>`;
+    const liga = (campo, rot) => `<button class="ord${valeVista[campo] ? ' on' : ''}" data-vo="${campo}">${rot}</button>`;
+    h += `<div class="vbar"><span class="sub">Moeda</span>${chip('moeda', 'todas', 'Todas')}${chip('moeda', 'orb', 'Gemas')}${chip('moeda', 'gold', 'Ouro')}`
+      + `<span class="sep"></span><span class="sub">Ordenar</span>${chip('ordem', 'nota', 'Nota')}${chip('ordem', 'custo', 'Custo-benefício')}${chip('ordem', 'paga', 'Se paga antes')}${chip('ordem', 'preco', 'Preço')}${chip('ordem', 'xp', 'XP/h no seu nível')}`
+      + `<span class="sep"></span>${liga('soVale', 'Só os que valem')}${liga('soP5', 'Só P5')}</div>`;
+    let lista = d.candidatos.filter((x) => valeVista.moeda === 'todas' || x.moeda === valeVista.moeda);
+    if (valeVista.soVale) lista = lista.filter((x) => x.nota >= 5.5);
+    if (valeVista.soP5) lista = lista.filter((x) => x.potencia >= 5);
+    const paga = (x) => x.horasRetorno ?? (x.potencial > 1 ? Infinity : Infinity);
+    const ord = { nota: (a, b) => b.nota - a.nota || a.preco - b.preco, preco: (a, b) => (eGema(b) - eGema(a)) || a.preco - b.preco,
+      xp: (a, b) => b.xpH - a.xpH, custo: (a, b) => (eGema(b) - eGema(a)) || porMoeda(b) - porMoeda(a),
+      paga: (a, b) => paga(a) - paga(b) || b.nota - a.nota }[valeVista.ordem] ?? ((a, b) => b.nota - a.nota);
+    lista = [...lista].sort(ord);
+    const fav = new Set((d.favoritos ?? []).map(String));
+    const pedras = (x) => x.evolucoes?.length ? ` · ${x.evolucoes.length} pedra${x.evolucoes.length > 1 ? 's' : ''}${x.shiny ? ' (Shiny Stone, por ser shiny)' : ''}` : '';
+    h += lista.length ? `<table><thead><tr><th>Nota</th><th>Pokémon do anúncio</th><th>No seu nível</th><th>Empate e retorno</th><th>Preço</th></tr></thead><tbody>`
+      + lista.map((x) => `<tr class="${x.nota < 5.5 ? 'nao' : ''}">`
+        + `<td><span class="vnota t${tierVale(x.nota)}">${dec(x.nota)}</span><div class="sub">${esc(x.veredito)}</div></td>`
+        + `<td><button class="pklink" data-vid="${esc(x.id)}" title="Abrir a ficha do anúncio">${x.shiny ? '✨ ' : ''}${esc(x.nome)}</button>`
+          + ` <span class="sub">Nv ${N(x.reduzido ? x.nivelAnuncio : x.nivel)}</span>${x.reduzido ? `<span class="chip2 caro" title="A conta só leva a campo até o Nv ${N(d.tetoNivel)} (treinador + 5): ele teria de ser reduzido, e os níveis acima disso são pagos à toa">reduzir p/ Nv ${N(x.nivel)}</span>` : ''}${x.potencia >= 5 ? '<span class="chip2 p5" title="Potência 5: hoje ×2 nos stats; os devs estão revendo a potência">P5</span>' : ''}${x.aoe ? '<span class="chip2 p5" title="TM AoE aplicado: o golpe acerta todos os selvagens em volta, e o XP/h encosta no teto de abates da hunt. É o que mais pesa na conta.">AoE</span>' : ''}${x.tm ? `<span class="chip2" title="TM Elemental aplicado (${esc(x.tm)})">TM</span>` : ''}${x.desmoralizado ? '<span class="chip2 caro" title="Desmoralizado: passou pelo Leilão dos Banidos e causa 10% menos dano em toda luta, para sempre. A conta já desconta isso.">▼ −10%</span>' : ''}`
+          + `<div class="sub">P${x.potencia}${x.multPotencia ? ` (×${dec(x.multPotencia, 2)})` : ''} · Q ${dec(x.qualidade, 2)}${x.qualidadePct != null ? ` (melhor que ${dec(x.qualidadePct, 0)}%)` : ''} · IV ${x.iv ?? '—'}`
+          + `${x.ivUtil ? ` · <span title="O IV que conta para este pokémon: o do ataque que o golpe principal usa (${ROTULO_STAT[x.ivUtil.ataque]}), o do Speed (recarga) e o do HP. IV de ${ROTULO_STAT[x.ivUtil.ataque === 'atk' ? 'spAtk' : 'atk']} que ele não usa: ${x.ivUtil.desperdicio}">IV útil <b>${x.ivUtil.valor}/96</b></span>` : ''} · nota ${dec(x.notaJogo, 2)}</div>`
+          + `<div class="linha3">${x.golpe ? `${esc(x.golpe.nome)} (${x.golpe.categoria === 'SPECIAL' ? 'especial' : 'físico'})` : ''}`
+          + ` · golpes de 600: ${x.golpes600.agora}${x.golpes600.fim !== x.golpes600.agora ? ` → <b>${x.golpes600.fim}</b>` : ''}`
+          + `${x.reduzido ? ` · <b>comprar e reduzir</b> do Nv ${N(x.nivelAnuncio)} para o Nv ${N(x.nivel)} ("Reduzir o nível" na ficha do jogo: sem custo, mas não desfaz)` : ''}`
+          + `${x.evolucoes?.length ? ` · <span class="chip2 evo">evolui</span> ${x.evolucoes.map((e) => e.nivel <= x.nivel ? `${esc(e.nome)} (já dá, no Nv ${N(x.nivel)})` : `${esc(e.nome)} no Nv ${N(e.nivel)}`).join(' → ')}${pedras(x)}` : ''}</div></td>`
+        + `<td><b>×${dec(x.potencial, 2)}</b> <span class="sub">${big(x.xpH)} XP/h${x.nivelComparado > m.nivel ? ` (no Nv ${N(x.nivelComparado)})` : ''}</span><div class="sub">${x.hunt ? esc(x.hunt.nome) : 'nenhuma hunt segura'}</div></td>`
+        + `<td>${!x.subida ? '<span class="sub">não supera o seu</span>' : !x.empate ? 'não alcança o seu' : x.empate.horas < 0.05 ? 'rende mais já na compra' : `alcança no Nv ${N(x.empate.nivel)} em ${horasTxt(x.empate.horas)}`}`
+          + `<div class="sub">${x.horasRetorno != null && x.horasRetorno > 0.02 ? `<b>se paga em ${horasTxt(x.horasRetorno)}</b>` : ''}${x.horasAteSeuNivel ? ` · chega ao Nv ${N(m.nivel)} em ${horasTxt(x.horasAteSeuNivel)}` : ''}</div></td>`
+        + `<td class="vpreco">${icone(x.moeda)} <b>${valor(x)}</b> ${nomeMoeda(x.moeda)}${x.caro ? ' <span class="chip2 caro" title="Rende por moeda menos da metade do que os outros que valem a compra, na mesma moeda">💸 caro</span>' : ''}`
+          + `<div class="sub ${cabe(x) ? 'ok' : 'falta'}">${cabe(x) ? 'dá para comprar' : `faltam ${eGema(x) ? N(x.preco - saldo(x)) : big(x.preco - saldo(x))}`}</div>`
+          + `<div class="sub">${esc(x.vendedor)}</div>`
+          + `<div class="vacoes"><button class="btn sec" data-vabrir="${esc(x.id)}" title="Abre esta conta numa janela, já no anúncio do RMT (o Comprar é o do jogo)">🛒 Abrir no RMT</button>`
+          + `<button class="btn sec${fav.has(String(x.id)) ? ' on' : ''}" data-vfav="${esc(x.id)}" title="${fav.has(String(x.id)) ? 'Tirar dos favoritos do RMT' : 'Pôr nos favoritos do RMT (a estrela do anúncio no jogo)'}">${fav.has(String(x.id)) ? '★ Favorito' : '☆ Favoritar'}</button></div></td></tr>`).join('') + '</tbody></table>'
+      : '<div class="vazio" style="padding:10px 0">Nenhum anúncio com esses filtros.</div>';
+    h += `<div class="vnotas sub">Mercado: ${N(d.especiesNoMercado)} espécies à venda, ${N(d.especiesNoLimite)} com anúncio dentro do limite, ${N(d.especiesLidas)} lidas uma a uma · ${N(d.lidos)} anúncios no limite · ${d.simulados} simulados no seu nível · ${d.comSubida} com a subida completa · ${Math.round(d.ms / 1000)} s${d.versao ? ` · jogo v${esc(d.versao)}` : ''}<br>`
+      + 'Como funciona: o seu pokémon fica congelado no nível de hoje; o candidato sobe do nível do anúncio até o seu, sempre na melhor hunt <b>segura</b> que ele mata, com o motor do /hunt desta conta (as hunts liberadas, os bônus de agora, o AoE e o TM do anúncio) — golpe a golpe, então é a distribuição dos stats que conta (o ataque que os golpes usam, o Speed, o HP e as defesas), não a nota. '
+      + 'No caminho ele <b>evolui</b> quando chega ao nível (é a última evolução que ganha os dois golpes de 600); nas ramificações, vale a que rende mais. Qualidade, potência e shiny entram pelos stats. '
+      + '<b>Nota</b>: 5 = igual ao seu; 10 = o melhor que o seu limite compra; abaixo de 5 você regride; quem demora a se pagar perde até 3 pontos. '
+      + '<b>Se paga</b>: da compra até o XP acumulado dele passar o que o seu teria feito no mesmo tempo. O deck só lê o Mercado; comprar é com você, no jogo.</div>';
+  }
+  valeEl.innerHTML = h;
+  if (digitado) {
+    const inp = valeEl.querySelector(`[data-vlim="${digitado.k}"]`);
+    if (inp) { inp.value = digitado.v; inp.focus(); try { inp.setSelectionRange(digitado.pos, digitado.pos); } catch { /* sem cursor */ } }
+  }
+}
+
+// ---- Scout -----------------------------------------------------------------------------------
+// O potencial dos anúncios do Mercado no Nv 1500, PvE e PvP, com as megas e o custo das pedras (ver Scout.js).
+// Só lê quando o jogador aperta o botão; o resultado de cada conta fica até a próxima leitura. Os filtros ficam
+// guardados por conta, neste computador.
+const scoutModal = document.getElementById('scoutmodal'), scoutEl = document.getElementById('scout');
+const scout = { conta: -1, dados: [], rodando: [], prog: [], erro: [] };
+const scoutVista = { ordem: 'pvp', moeda: 'todas' };
+try { Object.assign(scoutVista, JSON.parse(localStorage.getItem('scout.vista') ?? '{}')); } catch { /* padrão */ }
+const TIPOS_PT = { NORMAL: 'Normal', FIRE: 'Fogo', WATER: 'Água', GRASS: 'Planta', ELECTRIC: 'Elétrico', ICE: 'Gelo', FIGHTING: 'Lutador',
+  POISON: 'Venenoso', GROUND: 'Terra', FLYING: 'Voador', PSYCHIC: 'Psíquico', BUG: 'Inseto', ROCK: 'Pedra', GHOST: 'Fantasma', DRAGON: 'Dragão',
+  DARK: 'Sombrio', STEEL: 'Aço', FAIRY: 'Fada' };
+const tiposTxt = (l) => (l ?? []).map((t) => TIPOS_PT[t] ?? t).join('/');
+const FASES_SCOUT = {
+  especies: 'Lendo a grade de espécies do Mercado', anuncios: 'Lendo os anúncios das espécies', favoritos: 'Lendo os seus favoritos do RMT',
+  itens: 'Lendo o preço das pedras', calculo: 'Projetando até o Nv 1500', farm: 'Simulando o farm dos mais fortes (/hunt)',
+};
+function filtroScout(i) {
+  const f = { origem: 'mercado', tipo: '', moeda: '', precoMax: { orb: null, gold: null }, shiny: '', soP5: false, soMega: false };
+  try { Object.assign(f, JSON.parse(localStorage.getItem(`scout.filtro.${i}`) ?? '{}')); } catch { /* padrão */ }
+  return f;
+}
+function lerFiltroScout() {
+  const v = (k) => scoutEl.querySelector(`[data-sf="${k}"]`);
+  const num = (k) => { const s = v(k)?.value.replace(/\D/g, '') ?? ''; return s === '' ? null : Number(s); };
+  return {
+    origem: scoutEl.querySelector('[data-sorig].on')?.dataset.sorig ?? 'mercado', tipo: v('tipo')?.value ?? '', moeda: v('moeda')?.value ?? '',
+    precoMax: { orb: num('orb'), gold: num('gold') }, shiny: v('shiny')?.value ?? '', soP5: !!v('p5')?.checked, soMega: !!v('mega')?.checked,
+  };
+}
+function abrirScout(i) {
+  scout.conta = i;
+  scoutModal.hidden = false;
+  desenharScout();
+}
+function lerScout() {
+  const i = scout.conta;
+  if (i < 0 || scout.rodando[i]) return;
+  const filtro = lerFiltroScout();
+  try { localStorage.setItem(`scout.filtro.${i}`, JSON.stringify(filtro)); } catch { /* sem armazenamento */ }
+  scout.rodando[i] = true; scout.prog[i] = null; scout.erro[i] = null;
+  enviar({ t: 'scout', i, filtro });
+  desenharScout();
+}
+function fecharScout() { scout.conta = -1; scoutModal.hidden = true; scoutEl.innerHTML = ''; }
+scoutModal.addEventListener('click', (ev) => {
+  if (ev.target === scoutModal || ev.target.closest('[data-s="fechar"]')) { fecharScout(); return; }
+  if (ev.target.closest('[data-s="ler"]')) { lerScout(); return; }
+  const og = ev.target.closest('[data-sorig]');
+  if (og) {
+    // A origem só troca o botão; o resto do filtro fica como está até a próxima leitura.
+    for (const b of scoutEl.querySelectorAll('[data-sorig]')) b.classList.toggle('on', b === og);
+    return;
+  }
+  const ab = ev.target.closest('[data-vabrir]');
+  if (ab) { enviar({ t: 'valeAbrir', i: scout.conta, id: Number(ab.dataset.vabrir) }); return; }
+  const fv = ev.target.closest('[data-vfav]');
+  if (fv) {
+    const ativo = !(scout.dados[scout.conta]?.favoritos ?? []).map(String).includes(fv.dataset.vfav);
+    fv.disabled = true;
+    enviar({ t: 'valeFavoritar', i: scout.conta, id: Number(fv.dataset.vfav), ativo });
+    return;
+  }
+  const o = ev.target.closest('[data-so]');
+  if (o) {
+    const [campo, valor] = o.dataset.so.split(':');
+    scoutVista[campo] = valor;
+    try { localStorage.setItem('scout.vista', JSON.stringify(scoutVista)); } catch { /* sem armazenamento */ }
+    desenharScout();
+    return;
+  }
+  const b = ev.target.closest('.pklink[data-sid]');
+  const x = b && scout.dados[scout.conta]?.candidatos.find((y) => String(y.id) === b.dataset.sid);
+  if (x?.ficha) {
+    abrirFicha('<div class="sub">Abrindo a ficha do jogo…</div>');
+    fichaPedida = { nick: null, pid: null, conta: scout.conta, anuncio: Number(x.id), local: x.ficha };
+    enviar({ t: 'fichaAnuncio', i: scout.conta, id: Number(x.id), look: x.ficha.look ?? null });
+  }
+});
+scoutModal.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.matches('input[data-sf]')) lerScout(); });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !scoutModal.hidden && fichaModal.hidden) fecharScout(); });
+
+function desenharScout() {
+  if (scout.conta < 0) return;
+  const i = scout.conta, c = contas[i], d = scout.dados[i];
+  // Os filtros não são redesenhados por cima do que se está digitando (o progresso chega a cada passo).
+  const foco = document.activeElement?.dataset?.sf;
+  const digitado = foco && document.activeElement.matches('input[type=text], input:not([type])') ? { k: foco, v: document.activeElement.value } : null;
+  const fAtual = scoutEl.querySelector('[data-sf]') ? lerFiltroScout() : filtroScout(i);
+  const nome = c?.k('nome').textContent || `Conta ${i + 1}`;
+  const icone = (m) => { const src = m === 'orb' ? c?.dados?.moedas?.gema : c?.dados?.moedas?.ouro; return src ? `<img src="${esc(src)}" alt="">` : ''; };
+  const valor = (v, m) => m === 'orb' ? `${N(v)} gemas` : `${big(v)} de ouro`;
+  const sel = (k, opcoes, atual) => `<select data-sf="${k}">${opcoes.map(([v, r]) => `<option value="${esc(v)}"${String(atual ?? '') === v ? ' selected' : ''}>${esc(r)}</option>`).join('')}</select>`;
+  let h = `<div class="fhd"><h2>🧭 Scout · ${esc(nome)}</h2><button class="btn fx" data-s="fechar" title="Fechar (Esc)">×</button></div>`;
+  h += `<div class="vlim">`
+    + `<span><button class="ord${fAtual.origem !== 'favoritos' ? ' on' : ''}" data-sorig="mercado" title="Todo o Mercado (com os filtros ao lado)">Mercado</button>`
+    + `<button class="ord${fAtual.origem === 'favoritos' ? ' on' : ''}" data-sorig="favoritos" title="Só os anúncios com estrela no RMT desta conta e as espécies com estrela (os filtros ao lado também valem)">⭐ Favoritos</button></span>`
+    + `<label>Tipo ${sel('tipo', [['', 'Todos'], ...Object.entries(TIPOS_PT)], fAtual.tipo)}</label>`
+    + `<label>Moeda ${sel('moeda', [['', 'Todas'], ['orb', 'Gemas'], ['gold', 'Ouro']], fAtual.moeda)}</label>`
+    + `<label>Shiny ${sel('shiny', [['', 'Todos'], ['so', 'Só shiny'], ['sem', 'Sem shiny']], fAtual.shiny)}</label>`
+    + `<label>${icone('orb')} até <input data-sf="orb" inputmode="numeric" placeholder="sem teto" value="${fAtual.precoMax?.orb ?? ''}"></label>`
+    + `<label>${icone('gold')} até <input data-sf="gold" inputmode="numeric" placeholder="sem teto" value="${fAtual.precoMax?.gold ?? ''}"></label>`
+    + `<label title="Só pokémon de potência 5"><input type="checkbox" data-sf="p5"${fAtual.soP5 ? ' checked' : ''} style="width:auto"> Só P5</label>`
+    + `<label title="Só quem chega a uma mega (pela linha de evolução)"><input type="checkbox" data-sf="mega"${fAtual.soMega ? ' checked' : ''} style="width:auto"> Só com mega</label>`
+    + `<button class="btn" data-s="ler" ${scout.rodando[i] ? 'disabled' : ''}>${scout.rodando[i] ? 'Lendo…' : d ? '↻ Ler de novo' : '🧭 Ler o Mercado'}</button></div>`;
+  if (scout.rodando[i]) {
+    const p = scout.prog[i];
+    const frac = p?.total ? p.feitos / p.total : 0;
+    h += `<div class="vprog"><div class="sub">${esc(FASES_SCOUT[p?.fase] ?? 'Começando')}${p?.total ? ` · ${p.feitos}/${p.total}` : ''}…</div>`
+      + `<div class="bar"><i style="width:${Math.round(frac * 100)}%;background:var(--blue)"></i></div>`
+      + '<div class="sub" style="margin-top:6px">A conta continua caçando enquanto isso. Lê o Mercado com calma (uma consulta a cada 1,4 s, como a Rotom Sniper): de meio minuto a uns 2 minutos, conforme os filtros.</div></div>';
+  } else if (!d && !scout.erro[i]) {
+    h += '<div class="sub" style="margin:10px 2px">Escolha os filtros e aperte <b>Ler o Mercado</b>. O Scout projeta cada anúncio até o <b>Nv 1500</b> — evoluindo e megaevoluindo — e mostra a força dele no PvE e no PvP e o custo das pedras (ou dos fragmentos) até lá, com o seu pokémon em campo como régua. Não compra nada.</div>';
+  }
+  if (scout.erro[i]) h += `<div class="msg err">${esc(scout.erro[i])}</div>`;
+  if (d) {
+    const f = d.filtro ?? {};
+    const filtroTxt = [f.origem === 'favoritos' ? '⭐ favoritos' : 'Mercado', f.tipo ? TIPOS_PT[f.tipo] ?? f.tipo : null, f.moeda === 'orb' ? 'gemas' : f.moeda === 'gold' ? 'ouro' : null,
+      f.shiny === 'so' ? 'só shiny' : f.shiny === 'sem' ? 'sem shiny' : null, f.soP5 ? 'só P5' : null, f.soMega ? 'só com mega' : null,
+      f.precoMax?.orb != null ? `até ${N(f.precoMax.orb)} gemas` : null, f.precoMax?.gold != null ? `até ${big(f.precoMax.gold)} de ouro` : null].filter(Boolean).join(' · ');
+    h += `<div class="vres"><span>Lido: <b>${esc(filtroTxt)}</b></span>`
+      + `<span><b>${N(d.candidatos.length)}</b> anúncios na lista${d.especiesLidas ? ` · ${N(d.especiesLidas)} espécies lidas` : ''}${d.especiesDeFora ? ` (${N(d.especiesDeFora)} mais fracas ficaram de fora)` : ''}</span>`
+      + `<span title="O PvP comprime o nível acima do 150: o Nv ${N(d.nivel)} luta como Nv ${N(d.nivelPvp)} na arena e no ranqueado">Potencial no <b>Nv ${N(d.nivel)}</b> · PvP como Nv ${N(d.nivelPvp)}</span>`
+      + `<span>Carteira: ${icone('orb')} <b>${N(d.carteira.gemas)}</b> · ${icone('gold')} <b>${big(d.carteira.ouro)}</b></span>`
+      + `<span class="sub">lido às ${new Date(d.em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} · ${Math.round(d.ms / 1000)} s</span></div>`;
+    // A régua: o pokémon em campo pela mesma conta de força, agora e no Nv 1500 como está (sem evoluir).
+    const at = d.ativo;
+    if (at) {
+      h += `<div class="vres"><span>Seu em campo: <b>${at.shiny ? '✨ ' : ''}${esc(at.nome)}</b> <span class="sub">Nv ${N(at.nivel)} · ${tiposTxt(at.tipos)} · P${at.potencia} · Q ${dec(at.qualidade, 2)}${at.iv != null ? ` · IV ${at.iv}` : ''}</span></span>`
+        + `<span title="No nível de agora (o PvP conta o Nv ${N(at.nivel)} como ${N(at.nivelPvp)})">Agora: PvP <b>${big(at.agora.pvp)}</b> · PvE <b>${big(at.agora.pve)}</b></span>`
+        + `<span title="O mesmo pokémon, sem evoluir, levado ao Nv ${N(d.nivel)} — a comparação justa com a coluna Força">No Nv ${N(d.nivel)}: PvP <b>${big(at.no1500.pvp)}</b> · PvE <b>${big(at.no1500.pve)}</b></span></div>`;
+    }
+    // "×2,3 o seu": a força da forma contra a do seu em campo no mesmo Nv 1500.
+    const vsAtivo = (v, k) => {
+      const base = at?.no1500?.[k];
+      if (!(base > 0) || !(v > 0)) return '';
+      const r = v / base;
+      return `<div class="sub ${r >= 1 ? 'ok' : 'falta'}" style="white-space:nowrap" title="Contra o seu ${esc(at.nome)} no Nv ${N(d.nivel)} (${big(base)})">×${dec(r, r >= 10 ? 0 : r >= 2 ? 1 : 2)} o seu</div>`;
+    };
+
+    const chip = (campo, v, rot) => `<button class="ord${scoutVista[campo] === v ? ' on' : ''}" data-so="${campo}:${v}">${rot}</button>`;
+    h += `<div class="vbar"><span class="sub">Ordenar</span>${chip('ordem', 'pvp', 'Força PvP')}${chip('ordem', 'pve', 'Força PvE (farm)')}${chip('ordem', 'nota', 'Nota da espécie (PvP)')}${chip('ordem', 'preco', 'Preço')}`
+      + `<span class="sep"></span><span class="sub">Moeda</span>${chip('moeda', 'todas', 'Todas')}${chip('moeda', 'orb', 'Gemas')}${chip('moeda', 'gold', 'Ouro')}</div>`;
+    const modo = scoutVista.ordem === 'pve' ? 'pve' : 'pvp';
+    const forma = (x) => x.formas[modo === 'pve' ? x.melhorPve : x.melhorPvp];
+    let lista = d.candidatos.filter((x) => scoutVista.moeda === 'todas' || x.moeda === scoutVista.moeda);
+    const ord = { pvp: (a, b) => forma(b).pvp - forma(a).pvp, pve: (a, b) => forma(b).pve - forma(a).pve,
+      nota: (a, b) => forma(a).notaPvp.topo - forma(b).notaPvp.topo || forma(b).pvp - forma(a).pvp,
+      preco: (a, b) => (b.moeda === 'orb') - (a.moeda === 'orb') || a.preco - b.preco }[scoutVista.ordem] ?? ((a, b) => forma(b).pvp - forma(a).pvp);
+    lista = [...lista].sort(ord);
+    const fav = new Set((d.favoritos ?? []).map(String));
+    const grau = (n, rot) => `<span class="sgrau ${n.grau}" title="${rot}: a espécie desta forma fica no top ${n.topo}% das formas finais do jogo (com o mesmo nascimento)">${n.grau}</span>`;
+    const caminho = (fo) => [...fo.evolucoes.map((e) => `${esc(e.nome)} <span class="sub">(${esc(e.pedra)})</span>`), ...(fo.mega ? [`<b>${esc(fo.mega.nome)}</b> <span class="sub">(${esc(fo.mega.pedra.nome)})</span>`] : [])].join(' → ');
+    const custo = (x, fo) => {
+      // Cada pedra: pronta, ou em fragmentos (10 viram a pedra no Professor Carvalho), o que sair mais barato.
+      const pedra = (pd) => {
+        if (pd.preco != null && pd.via === 'fragmentos') {
+          return `${icone(pd.moeda)} ${valor(pd.preco, pd.moeda)} <span class="sub" title="Ninguém vende a pedra mais barato: ${pd.frag.qtd} ${esc(pd.frag.nome)} viram a pedra no Professor Carvalho">(${pd.frag.qtd} × ${esc(pd.frag.nome)} a ${valor(pd.frag.unitario, pd.moeda)})</span>`;
+        }
+        if (pd.preco != null) return `${icone(pd.moeda)} ${valor(pd.preco, pd.moeda)}`;
+        const nada = pd.frag ? `nem a pedra nem ${esc(pd.frag.nome)} à venda` : 'sem anúncio (vem de drop e da Oferenda)';
+        const media = pd.media ? ` · média de 7 dias ${pd.media.via === 'fragmentos' ? `em fragmentos (${pd.frag.qtd}×) ` : ''}${icone(pd.media.moeda)} ${valor(pd.media.preco, pd.media.moeda)}` : '';
+        return `<span class="falta">${nada}</span>${media ? `<span class="sub">${media}</span>` : ''}`;
+      };
+      const p = fo.custo.pedras.map((pd) => `<div class="sub">+ ${esc(pd.nome)}: ${pedra(pd)}</div>`).join('');
+      const tot = ['orb', 'gold'].filter((m) => fo.custo.total[m] > 0).map((m) => `${icone(m)} <b>${valor(fo.custo.total[m], m)}</b>`).join(' + ');
+      const cabe = (fo.custo.total.orb ?? 0) <= d.carteira.gemas && (fo.custo.total.gold ?? 0) <= d.carteira.ouro;
+      return `${icone(x.moeda)} ${valor(x.preco, x.moeda)} <span class="sub">(anúncio)</span>${p}`
+        + (fo.custo.pedras.length ? `<div>= ${tot}${fo.custo.faltam ? ' <span class="falta">+ as sem anúncio</span>' : ''}</div>` : '')
+        + `<div class="sub ${cabe ? 'ok' : 'falta'}">${cabe ? 'dá para comprar tudo' : 'falta saldo'}</div>`;
+    };
+    h += lista.length ? `<table><thead><tr><th>PvP</th><th>PvE</th><th>Pokémon do anúncio</th><th>No Nv ${N(d.nivel)}</th><th>Força</th><th>Custo até lá</th></tr></thead><tbody>`
+      + lista.map((x) => {
+        const fo = forma(x);
+        const outras = x.formas.filter((y) => y !== fo);
+        return '<tr>'
+          + `<td>${grau(fo.notaPvp, 'PvP')}<div class="sub">top ${fo.notaPvp.topo}%</div></td>`
+          + `<td>${grau(fo.notaPve, 'PvE')}<div class="sub">top ${fo.notaPve.topo}%</div>${fo.farm?.xpH ? `<div class="sub" title="XP/h no Nv ${N(d.nivel)} na melhor hunt segura das que esta conta liberou (motor do /hunt, com o AoE e os tipos dos selvagens)">${big(fo.farm.xpH)} XP/h</div>` : ''}</td>`
+          + `<td><button class="pklink" data-sid="${esc(x.id)}" title="Abrir a ficha do anúncio">${x.shiny ? '✨ ' : ''}${esc(x.nome)}</button> <span class="sub">Nv ${N(x.nivel)}</span>`
+            + `${x.potencia >= 5 ? '<span class="chip2 p5">P5</span>' : ''}${x.aoe ? '<span class="chip2 p5" title="TM AoE aplicado: no farm, o golpe acerta todos em volta">AoE</span>' : ''}${x.tm ? `<span class="chip2" title="TM Elemental (${esc(x.tm)}): entra no golpe que a luta escolhe">TM</span>` : ''}${x.desmoralizado ? '<span class="chip2 caro" title="Desmoralizado: passou pelo Leilão dos Banidos e causa 10% menos dano em toda luta, para sempre. A conta já desconta isso.">▼ −10%</span>' : ''}`
+            + `<div class="sub">${tiposTxt(x.tipos)} · P${x.potencia} · Q ${dec(x.qualidade, 2)} · IV ${x.iv ?? '—'}${x.semIvs ? ' <span class="falta" title="O anúncio não trouxe os IVs: a conta usou 16 em cada">(sem IVs)</span>' : ''}</div>`
+            + `<div class="sub">${esc(x.vendedor)}</div>`
+            + `<div class="vacoes"><button class="btn sec" data-vabrir="${esc(x.id)}" title="Abre esta conta numa janela, já no anúncio do RMT (o Comprar é o do jogo)">🛒 Abrir no RMT</button>`
+            + `<button class="btn sec${fav.has(String(x.id)) ? ' on' : ''}" data-vfav="${esc(x.id)}">${fav.has(String(x.id)) ? '★ Favorito' : '☆ Favoritar'}</button></div></td>`
+          + `<td><b>${x.shiny ? '✨ ' : ''}${esc(fo.nome)}</b> <span class="sub">${tiposTxt(fo.tipos)}</span>`
+            + (fo.evolucoes.length || fo.mega ? `<div class="linha3">${caminho(fo)}</div>` : '<div class="sub">sem evoluir</div>')
+            + `<div class="sub">${fo.golpePvp ? `golpe no PvP: ${esc(fo.golpePvp.nome)}${fo.golpePvp.poder ? ` (${N(fo.golpePvp.poder)})` : ''} · ` : ''}nascimento ×${dec(modo === 'pve' ? fo.nascPve : fo.nascPvp, 2)}</div>`
+            + (outras.length ? `<div class="sub" style="margin-top:2px">${outras.map((y) => y.bloqueio ? `<span class="trava" title="${esc(y.bloqueio)}">✗ ${esc(y.nome)}</span>`
+              : `${esc(y.nome)} <span class="sgrau ${y.notaPvp.grau}" style="font-size:10px;min-width:16px;padding:0 3px">${y.notaPvp.grau}</span>`).join(' · ')}</div>` : '')
+            + `</td>`
+          + `<td><div>PvP <b>${big(fo.pvp)}</b></div>${vsAtivo(fo.pvp, 'pvp')}<div class="sub">PvE ${big(fo.pve)}</div>${vsAtivo(fo.pve, 'pve')}</td>`
+          + `<td class="vpreco">${custo(x, fo)}</td></tr>`;
+      }).join('') + '</tbody></table>'
+      : '<div class="vazio" style="padding:10px 0">Nenhum anúncio com esses filtros.</div>';
+    h += `<div class="vnotas sub">Como funciona: cada anúncio vira as formas que ele alcança — cada ramo da evolução e, onde houver, a <b>mega</b> (as duas, quando a espécie tem duas) — e cada forma é medida no Nv ${N(d.nivel)} pela conta de força do próprio jogo (o "Poder" da ficha: dano por segundo do golpe que a luta escolhe × HP × defesa, com a TM do anúncio). `
+      + `O <b>PvP</b> usa o nível que a arena conta (o Nv ${N(d.nivel)} luta como ${N(d.nivelPvp)}): golpe aprendido depois disso não entra. `
+      + `<b>S–D</b> é a nota da ESPÉCIE da forma, entre as ${N(d.regua?.formas ?? 0)} formas finais do jogo com o mesmo nascimento (S = top 3%, A = top 10%, B = top 25%, C = top 50%); o <b>nascimento</b> é quanto este anúncio rende a mais que esse nascimento de referência (IV, qualidade, potência, shiny). A lista é ordenada pela força, que junta as duas coisas. `
+      + `<b>×N o seu</b>: a força da forma contra a do seu pokémon em campo levado ao mesmo Nv ${N(d.nivel)} sem evoluir. `
+      + `<b>Custo</b>: uma pedra por evolução (Shiny Stone do tipo, se ele é shiny) e a pedra da mega (a shiny, se ele é shiny), pelo anúncio mais barato de cada uma agora — ou pelos <b>fragmentos</b> (10 viram a Shiny Stone ou a Mega Stone no Professor Carvalho), quando ninguém vende a pedra ou eles saem mais baratos; sem nenhum dos dois à venda, a média de 7 dias aparece como pista. Evolução acima do Nv ${N(d.nivel)} ou sem forma shiny aparece riscada (✗). O deck só lê o Mercado; comprar é com você, no jogo.</div>`;
+  }
+  scoutEl.innerHTML = h;
+  if (digitado) {
+    const inp = scoutEl.querySelector(`[data-sf="${digitado.k}"]`);
+    if (inp) { inp.value = digitado.v; inp.focus(); }
+  }
+}
+
+// ---- "Quanto vale?" --------------------------------------------------------------------------
+// Quanto um pokémon da conta vale no RMT, pelas vendas dos últimos 30 dias da espécie (ver QuantoVale.js).
+const quantoModal = document.getElementById('quantomodal'), quantoEl = document.getElementById('quanto');
+const quanto = { conta: -1, lista: null, busca: '', sel: null, dados: [], rodando: [], prog: [], erro: [] };
+let quantoBuscaTimer = 0;
+
+function abrirQuanto(i) {
+  quanto.conta = i; quanto.lista = null; quanto.busca = ''; quanto.sel = null;
+  quantoModal.hidden = false;
+  enviar({ t: 'quantoLista', i, busca: '' });
+  desenharQuanto();
+}
+function fecharQuanto() { quanto.conta = -1; quantoModal.hidden = true; quantoEl.innerHTML = ''; }
+function avaliarQuanto() {
+  const i = quanto.conta;
+  if (i < 0 || quanto.rodando[i] || !quanto.sel) return;
+  quanto.rodando[i] = true; quanto.prog[i] = null; quanto.erro[i] = null;
+  enviar({ t: 'quantoVale', i, pokemonId: quanto.sel });
+  desenharQuanto();
+}
+quantoModal.addEventListener('click', (ev) => {
+  if (ev.target === quantoModal || ev.target.closest('[data-q="fechar"]')) { fecharQuanto(); return; }
+  if (ev.target.closest('[data-q="avaliar"]')) { avaliarQuanto(); return; }
+  const linha = ev.target.closest('[data-qpk]');
+  if (linha) { quanto.sel = Number(linha.dataset.qpk); desenharQuanto(); return; }
+  const ab = ev.target.closest('[data-qabrir]');
+  if (ab) enviar({ t: 'valeAbrir', i: quanto.conta, id: Number(ab.dataset.qabrir) });
+});
+quantoModal.addEventListener('input', (ev) => {
+  if (!ev.target.matches('[data-q="busca"]')) return;
+  quanto.busca = ev.target.value;
+  clearTimeout(quantoBuscaTimer);
+  quantoBuscaTimer = setTimeout(() => enviar({ t: 'quantoLista', i: quanto.conta, busca: quanto.busca }), 250);
+});
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !quantoModal.hidden) fecharQuanto(); });
+
+function desenharQuanto() {
+  const i = quanto.conta;
+  if (i < 0) return;
+  const c = contas[i];
+  const foco = document.activeElement?.dataset?.q === 'busca' ? document.activeElement.selectionStart : null;
+  const listaScroll = quantoEl.querySelector('.qlista')?.scrollTop ?? 0;
+  const nome = c?.k('nome').textContent || `Conta ${i + 1}`;
+  const icone = (m) => { const src = m === 'orb' ? c?.dados?.moedas?.gema : c?.dados?.moedas?.ouro; return src ? `<img src="${esc(src)}" alt="">` : ''; };
+  const valor = (v, m) => v == null ? '—' : m === 'orb' ? `${N(v)} gemas` : `${big(v)} de ouro`;
+  let h = `<div class="fhd"><h2>💰 Quanto vale? · ${esc(nome)}</h2><button class="btn fx" data-q="fechar" title="Fechar (Esc)">×</button></div>`;
+  // A escolha do pokémon.
+  const l = quanto.lista;
+  h += `<div class="vlim"><b>Pokémon</b><input data-q="busca" placeholder="buscar pelo nome…" value="${esc(quanto.busca)}">`
+    + `<span class="sub">${l ? `${N(l.total)} podem ir ao Mercado${l.total > l.pokemons.length ? ` · mostrando ${l.pokemons.length} (pela nota)` : ''}` : 'carregando…'}</span>`
+    + `<button class="btn" data-q="avaliar" ${quanto.rodando[i] || !quanto.sel ? 'disabled' : ''}>${quanto.rodando[i] ? 'Avaliando…' : '💰 Avaliar no RMT'}</button></div>`;
+  if (l?.pokemons?.length) {
+    if (quanto.sel == null) quanto.sel = l.pokemons[0].id;
+    h += '<div class="qlista">' + l.pokemons.map((p) => `<button class="qpk${p.id === quanto.sel ? ' on' : ''}" data-qpk="${p.id}">`
+      + `<b>${p.shiny ? '✨ ' : ''}${esc(p.nome)}</b>${p.potencia >= 5 ? ' <span class="chip2 p5">P5</span>' : ''}`
+      + `<span class="sub">Nv ${N(p.nivel)} · P${p.potencia ?? 1} · Q ${dec(p.qualidade, 2)} · IV ${p.iv ?? '—'} · nota ${dec(p.nota, 2)}</span></button>`).join('') + '</div>';
+  }
+  if (l?.fora?.length) {
+    h += `<div class="sub" style="margin:-4px 2px 8px">De fora (o jogo não deixa anunciar): ${l.fora.map((x) => `${N(x.n)} ${esc(x.motivo)}`).join(' · ')}. `
+      + 'Shiny, P5, lendário e mítico entram em qualquer nível e nota.</div>';
+  }
+  if (l && !l.pokemons?.length) h += `<div class="vazio" style="padding:6px 2px">${quanto.busca ? 'Nenhum com esse nome pode ir ao Mercado.' : 'Nenhum pokémon desta conta pode ir ao Mercado agora.'}</div>`;
+  if (quanto.rodando[i]) {
+    const p = quanto.prog[i], frac = p?.total ? p.feitos / p.total : 0;
+    h += `<div class="vprog"><div class="sub">${p?.fase === 'anuncios' ? 'Lendo os anúncios de agora' : 'Lendo as vendas dos últimos 30 dias'}${p?.total ? ` · ${p.feitos}/${p.total}` : ''}…</div>`
+      + `<div class="bar"><i style="width:${Math.round(frac * 100)}%;background:var(--blue)"></i></div>`
+      + '<div class="sub" style="margin-top:6px">No ritmo da Rotom Sniper: uns 15 a 25 segundos.</div></div>';
+  }
+  if (quanto.erro[i]) h += `<div class="msg err">${esc(quanto.erro[i])}</div>`;
+  const d = quanto.dados[i];
+  if (d && d.pokemon) {
+    const pk = d.pokemon;
+    h += `<div class="vres"><span><b>${pk.shiny ? '✨ ' : ''}${esc(pk.nome)}</b> Nv ${N(pk.nivel)} · P${pk.potencia} · Q ${dec(pk.qualidade, 2)} · IV ${pk.iv} · nota ${dec(pk.nota, 2)}${pk.aoe ? ' · <b>AoE</b>' : ''}${pk.desmoralizado ? ' · <b title="Passou pelo Leilão dos Banidos: 10% menos dano, para sempre">▼ Desmoralizado</b>' : ''}</span>`
+      + `<span class="sub">avaliado às ${new Date(d.em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span></div>`;
+    if (!d.anunciavel?.ok) h += `<div class="msg err">Não dá para anunciar: ${esc(d.anunciavel?.motivo ?? '')}.</div>`;
+    const cartao = (r, moeda, titulo) => {
+      if (!r) return `<div class="vcard"><div class="t">${titulo}</div><div class="sub">${moeda === 'gold' && d.soGemas ? 'Shiny só se anuncia em gemas.' : '—'}</div></div>`;
+      if (r.valor == null) return `<div class="vcard"><div class="t">${titulo}</div>Nenhuma venda desta espécie em ${moeda === 'orb' ? 'gemas' : 'ouro'} nos últimos 30 dias.`
+        + `${r.maisBaratoParecido ? `<div class="sub">O anúncio parecido mais barato de agora: ${icone(moeda)} ${valor(r.maisBaratoParecido.preco, moeda)}.</div>` : ''}</div>`;
+      return `<div class="vcard"><div class="t">${titulo}</div>`
+        + `<b class="nm2">${icone(moeda)} ${valor(r.valor, moeda)}</b>`
+        + `<div class="sub">faixa ${valor(r.faixa[0], moeda)} a ${valor(r.faixa[1], moeda)} · confiança <b>${r.confianca}</b> (${r.vendas} vendas da espécie)</div>`
+        + `<div>Venda rápida: <b>${valor(r.rapido, moeda)}</b>${r.maisBaratoParecido && r.maisBaratoParecido.preco < r.valor ? ` <span class="sub">(o parecido mais barato à venda está a ${valor(r.maisBaratoParecido.preco, moeda)})</span>` : ''}</div>`
+        + `<div>Você recebe: <b>${valor(r.voceRecebe, moeda)}</b> <span class="sub">(${valor(r.voceRecebeRapido, moeda)} na venda rápida), já sem a comissão</span></div></div>`;
+    };
+    h += `<div class="vdest">${cartao(d.ouro, 'gold', '🪙 Em ouro')}${cartao(d.gemas, 'orb', '💎 Em gemas')}</div>`;
+    const tabela = (r, moeda) => {
+      if (!r) return '';
+      let t = '';
+      if (r.parecidas?.length) {
+        t += `<div class="vbar"><b>Vendas mais parecidas · ${moeda === 'orb' ? 'gemas' : 'ouro'}</b><span class="sub">(últimos 30 dias; "para o seu" = o preço levado às características do seu)</span></div>`
+          + '<table><thead><tr><th>Quando</th><th>Pokémon vendido</th><th>Pago</th><th>Para o seu</th></tr></thead><tbody>'
+          + r.parecidas.map((x) => `<tr><td>${x.dias < 1 ? 'hoje' : `há ${dec(x.dias, 0)} dia${x.dias >= 1.5 ? 's' : ''}`}</td>`
+            + `<td>${x.shiny ? '✨ ' : ''}Nv ${N(x.nivel)} · P${x.potencia} · Q ${dec(x.qualidade, 2)} · IV ${x.iv}${x.nota != null ? ` · nota ${dec(x.nota, 2)}` : ''}${x.aoe ? ' · AoE' : ''}${x.desmoralizado ? ' · ▼ Desmoralizado' : ''}</td>`
+            + `<td>${icone(moeda)} ${valor(x.preco, moeda)}</td><td class="sub">≈ ${valor(x.ajustado, moeda)}</td></tr>`).join('') + '</tbody></table>';
+      }
+      if (r.concorrencia?.length) {
+        t += `<div class="vbar"><b>Anúncios parecidos agora · ${moeda === 'orb' ? 'gemas' : 'ouro'}</b><span class="sub">(a concorrência: do mais parecido para o menos)</span></div>`
+          + '<table><tbody>' + r.concorrencia.map((x) => `<tr><td>${x.shiny ? '✨ ' : ''}Nv ${N(x.nivel)} · P${x.potencia} · Q ${dec(x.qualidade, 2)} · IV ${x.iv}${x.aoe ? ' · AoE' : ''}${x.desmoralizado ? ' · ▼ Desmoralizado' : ''}</td>`
+            + `<td>${icone(moeda)} <b>${valor(x.preco, moeda)}</b></td><td class="sub">${esc(x.vendedor ?? '')}</td>`
+            + `<td><button class="btn sec" data-qabrir="${x.id}" style="font-size:10px;padding:1px 6px">🛒 Abrir no RMT</button></td></tr>`).join('') + '</tbody></table>';
+      }
+      return t;
+    };
+    h += tabela(d.ouro, 'gold') + tabela(d.gemas, 'orb');
+    h += '<div class="vnotas sub">Como funciona: o deck lê a Tabela de preços do RMT (as vendas dos últimos 30 dias desta espécie) e os anúncios de agora. '
+      + 'As vendas mais parecidas com o seu pesam mais (potência, qualidade, IV, nível, shiny, AoE, TM), e as mais recentes também; o preço de cada uma é levado às características do seu '
+      + 'pelo que esses traços valeram nas vendas da espécie. <b>Valor</b> = a mediana delas; <b>faixa</b> = do 25º ao 75º percentil; <b>venda rápida</b> = um pouco abaixo, e nunca acima do anúncio parecido mais barato. '
+      + '<b>Você recebe</b> = sem a comissão do Mercado (15% em ouro; em gemas 13% até 500, 10% até 5.000, 7,5% acima). Anunciar custa ainda 100 mil de ouro por dia (1 a 30 dias, pagos na hora), e o anúncio fica 2 min retido antes de poder ser comprado. '
+      + 'Shiny só se anuncia em gemas. O deck só lê o Mercado; anunciar é com você, no jogo.</div>';
+  }
+  quantoEl.innerHTML = h;
+  const lista = quantoEl.querySelector('.qlista');
+  if (lista) lista.scrollTop = listaScroll;
+  if (foco != null) { const inp = quantoEl.querySelector('[data-q="busca"]'); inp.focus(); try { inp.setSelectionRange(foco, foco); } catch { /* sem cursor */ } }
+}
+
+function desenharFicha(m) {
+  if (fichaModal.hidden) return; // fechou antes da resposta
+  if (m.erro && fichaPedida?.local) { const local = fichaPedida.local; fichaPedida = null; abrirFicha(''); desenharFicha({ conta: m.conta, ficha: local }); return; }
+  if (m.erro) { abrirFicha(`<div class="msg err">${esc(m.erro)}</div>`); return; }
+  if (fichaPedida && m.conta >= 0) fichaPedida.conta = m.conta;
+  if (m.oficial?.html) { mostrarFichaOficial(m.oficial, m.ficha); return; }
+  const f = m.ficha, dec = (v, c) => Number(v).toLocaleString('pt-BR', { minimumFractionDigits: c, maximumFractionDigits: c });
+  const maior = f.stats ? Math.max(1, ...STATS.map(([k]) => Number(f.stats[k]) || 0)) : 1;
+  abrirFicha(`
+    <div class="ftopo">
+      <div class="fspr" data-f="spr"></div>
+      <div style="flex:1;min-width:0">
+        <div class="nm" style="font-size:15px">${f.shiny ? '✨ Shiny ' : ''}${esc(f.nome)}</div>
+        <div class="sub">Nv ${N(f.level)} · de ${esc(f.dono)}${f.capturadoEm ? ` · capturado ${new Date(f.capturadoEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}` : ''}</div>
+        <div>${(f.tipos ?? []).map((t) => `<span class="ty" style="background:${TIPOS[t] ?? '#5f5e5a'}">${esc(t)}</span>`).join('')}</div>
+        <div class="fcards">
+          <div class="tile"><span class="sub">Potência</span><b>${f.potencia != null ? 'P' + f.potencia : '—'}</b></div>
+          <div class="tile"><span class="sub">Qualidade</span><b>${f.qualidade != null ? dec(f.qualidade, 3) : '—'}</b></div>
+          <div class="tile"><span class="sub">IV somado</span><b>${f.ivTotal != null ? `${f.ivTotal}<span class="sub">/192</span>` : '—'}</b></div>
+        </div>
+        ${f.nota != null ? `<div class="fnota" title="A nota da Calculadora do jogo (shared/nota-pokemon.mjs), calculada aqui pelo deck."><b>${dec(f.nota, 3)}</b><span class="sub">/ 10</span><span class="fx2">${esc(FAIXAS[f.faixa] ?? '')}</span></div>` : ''}
+      </div>
+    </div>
+    ${f.stats ? `<div class="fstats">${STATS.map(([k, r]) => `<span class="sub">${r}</span><div class="bar"><i style="width:${Math.min(100, (Number(f.stats[k]) || 0) / maior * 100)}%;background:#b9a7ff"></i></div>` +
+      `<span class="n">${N(f.stats[k])}</span><span class="iv">${f.ivs ? `IV ${N(f.ivs[k])}` : ''}</span>`).join('')}</div>` : '<div class="sub" style="margin-top:8px">O servidor não mandou os stats deste pokémon.</div>'}`);
+  fichaEl.querySelector('[data-f="titulo"]').textContent = `${f.nome} · ${f.dono}`;
+  if (f.sprite) fichaSprite = pintarTira(fichaEl.querySelector('[data-f="spr"]'), f.sprite, 120);
+}
+
+/**
+ * A janela da ficha do PRÓPRIO jogo: o HTML que o jogo montou na conta, com as folhas de estilo e as
+ * fontes dele, num iframe sem scripts (só o deck mexe: o × fecha e o pedestal ganha o sprite andando).
+ */
+const fichaOficial = document.getElementById('fichaoficial');
+const BOTOES_FICHA = ['fi-calc', 'fi-comp-a', 'fi-comp-b', 'fi-verdex', 'fi-gpt'];
+function mostrarFichaOficial(o, f) {
+  const css = (o.estilos ?? []).map((h) => `<link rel="stylesheet" href="${esc(h)}">`).join('');
+  fichaOficial.onload = () => {
+    const doc = fichaOficial.contentDocument;
+    if (!doc?.body?.firstChild) return;
+    doc.getElementById('ficha-fechar')?.addEventListener('click', fecharFicha);
+    // Calcular, Comparar, Ver espécie, Copiar p/ ChatGPT: telas do jogo — abrem na conta.
+    for (const id of BOTOES_FICHA) {
+      doc.getElementById(id)?.addEventListener('click', () => {
+        if (!fichaPedida || !(fichaPedida.conta >= 0)) return; // (nick/pid null = o próprio pokémon da conta)
+        enviar({ t: 'fichaAcao', i: fichaPedida.conta, nick: fichaPedida.nick, pid: fichaPedida.pid, anuncio: fichaPedida.anuncio, botao: id });
+        fecharFicha();
+      });
+    }
+    doc.addEventListener('click', (ev) => { if (ev.target.id === 'ficha') fecharFicha(); });
+    doc.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') fecharFicha(); });
+    const arte = doc.querySelector('[data-deck-spr]');
+    if (arte && f?.sprite) {
+      if (getComputedStyle(arte).position === 'static') arte.style.position = 'relative';
+      fichaSprite = pintarTira(arte, f.sprite, Math.max(arte.clientWidth, arte.clientHeight, 96));
+    }
+    fichaModal.hidden = true;
+  };
+  fichaOficial.srcdoc = `<!doctype html><html style="${esc(o.htmlStyle ?? '')}"><head><meta charset="utf-8"><base href="https://pokeidle.io/">${css}` +
+    `<style>${o.fontes ?? ''}
+      html, body { background: transparent !important; margin: 0; }
+      /* No jogo a ficha vai a 88% da altura sobre um véu quase opaco: na janela alta do Painel ela cobria tudo.
+         Aqui fica mais baixa (o corpo dela rola) e o Painel aparece atrás; clicar fora fecha. */
+      .modal { background: #1a0f1680 !important; }
+      .modal-caixa { max-height: min(calc(88 * var(--vh, 1vh)), 720px) !important; width: min(720px, calc(96 * var(--vw, 1vw))) !important; }
+      button:not(#ficha-fechar):not(${BOTOES_FICHA.map((id) => '#' + id).join('):not(')}) { pointer-events: none; }
+    </style></head><body class="${esc(o.bodyClass ?? '')}">${o.html}</body></html>`;
+  fichaOficial.hidden = false;
+}
+
+const destacados = new Set();
+function destacarShiny(i, nome, quando) {
+  const chave = `${i}|${nome}|${Math.round(quando / 15000)}`;
+  if (destacados.has(chave)) return;
+  destacados.add(chave);
+  const c = contas[i];
+  if (!c) return;
+  c.el.classList.add('brilho');
+  const aviso = document.getElementById('aviso');
+  aviso.innerHTML = `✦ SHINY! ${esc(c.k('nome').textContent)} capturou <span style="text-decoration:underline">${esc(nome)}</span><small>${new Date(quando).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} · clique para dispensar</small>`;
+  aviso.hidden = false;
+}
+
+document.getElementById('aviso').addEventListener('click', () => {
+  document.getElementById('aviso').hidden = true;
+  for (const c of contas) c?.el.classList.remove('brilho');
+});
+
+/** Garantia: um shiny novo no histórico de capturas da conta também acende (se o aviso não chegou). */
+function conferirCapturasShiny(i) {
+  const c = contas[i], xs = c.dados?.capturas ?? [];
+  const maisNova = xs.reduce((m, p) => Math.max(m, p.quando), 0);
+  if (c.capturaVista === undefined) { c.capturaVista = maisNova; return; } // o que já estava lá não acende
+  for (const p of xs) if (p.shiny && p.quando > c.capturaVista) destacarShiny(i, p.nome, p.quando);
+  c.capturaVista = Math.max(c.capturaVista, maisNova);
+}
+
+/**
+ * O sprite andando: a tira de quadros (montada pela conta) num elemento do tamanho de UM quadro,
+ * no pé da caixa e centrado. Estilo em linha porque também serve dentro da ficha oficial (iframe).
+ */
+function pintarTira(caixa, tira, lado) {
+  let q = caixa.querySelector(':scope > i.quadro');
+  if (!q) { q = caixa.ownerDocument.createElement('i'); q.className = 'quadro'; caixa.appendChild(q); }
+  if (q._tira === tira.tira) return q;
+  // A tira já vem recortada (encaixada): a escala enche a caixa, como o pedestal do jogo.
+  const esc = lado / Math.max(tira.w, tira.h);
+  Object.assign(q.style, {
+    position: 'absolute', left: '50%', bottom: '0', transform: 'translateX(-50%)', display: 'block',
+    width: `${tira.w * esc}px`, height: `${tira.h * esc}px`, imageRendering: 'pixelated',
+    backgroundImage: `url("${tira.tira}")`, backgroundRepeat: 'no-repeat',
+    backgroundSize: `${tira.quadros * tira.w * esc}px ${tira.h * esc}px`, backgroundPosition: '0 0',
+  });
+  Object.assign(q, { _tira: tira.tira, _esc: esc, _w: tira.w, _quadros: tira.quadros, _quadro: 0 });
+  return q;
+}
+function andarTira(q) {
+  if (!q || !(q._quadros > 1)) return;
+  q._quadro = (q._quadro + 1) % q._quadros;
+  q.style.backgroundPosition = `${-q._quadro * q._w * q._esc}px 0`;
+}
+
+/** O número "conta" até o valor novo em ~0,6 s (só quando muda; nada fica rodando parado). */
+function contar(el, alvo, fmt) {
+  const de = Number.isFinite(el._valor) ? el._valor : alvo;
+  el._valor = alvo;
+  if (de === alvo) { el.textContent = fmt(alvo); return; }
+  const inicio = performance.now(), dur = 600;
+  cancelAnimationFrame(el._raf);
+  const passo = (agora) => {
+    const p = Math.min(1, (agora - inicio) / dur), e = 1 - (1 - p) ** 3;
+    el.textContent = fmt(de + (alvo - de) * e);
+    if (p < 1) el._raf = requestAnimationFrame(passo);
+  };
+  el._raf = requestAnimationFrame(passo);
+}
+
+// O sprite anda a ~7 quadros/s (um relógio só para as quatro contas; parado com o Painel escondido).
+setInterval(() => {
+  if (document.hidden) return;
+  andarTira(fichaSprite);
+  for (const c of contas) {
+    const el = c?.k('anim');
+    if (c?.animacao && el && !el.hidden) andarTira(el.querySelector(':scope > i.quadro'));
+  }
+}, 140);
+
+function salvarOrdem(i) {
+  const c = contas[i];
+  try { localStorage.setItem(`ordem.${i}`, JSON.stringify({ ordem: c.ordem, sentido: c.sentido, ivstat: c.ivstat })); } catch { /* sem armazenamento */ }
+}
+
+/** A mensagem da última ação. Some sozinha (1 min; erro, 2 min) para não ficar desatualizada. */
+function mensagem(i, texto, erro, duracaoMs) {
+  const c = contas[i], m = c?.k('msg');
+  if (!m) return;
+  m.textContent = texto;
+  m.classList.toggle('err', !!erro);
+  clearTimeout(c.msgTimer);
+  c.msgTimer = setTimeout(() => { if (m.textContent === texto) m.textContent = ''; }, duracaoMs ?? (erro ? 120000 : 60000));
+}
+
+/** Mandou para uma hunt: quando a conta chega lá, a mensagem vira "chegou" (e some logo depois). */
+function conferirChegada(i) {
+  const c = contas[i];
+  if (!c.alvo || c.dados?.hunt?.slug !== c.alvo.slug || c.dados?.noCentro) return;
+  mensagem(i, `✓ Chegou em ${c.alvo.nome}.`, false, 15000);
+  c.alvo = null;
+}
+
+/** Ouro, diamantes e gemas, como no topo do jogo. */
+function desenharMoedas(k, d) {
+  k('moedas').hidden = false;
+  for (const [n, v] of [['ouro', d.gold], ['diamantes', d.diamantes], ['gemas', d.gemas]]) {
+    const b = k(n), txt = N(v ?? 0);
+    if (b.textContent !== txt) b.textContent = txt;
+  }
+  for (const [n, src] of [['icouro', d.moedas?.ouro], ['icdiamante', d.moedas?.diamante], ['icgema', d.moedas?.gema]]) {
+    if (src && k(n).getAttribute('src') !== src) k(n).src = src;
+  }
+}
+
+/** "+106,3%": a porcentagem de um multiplicador, com uma casa, como a faixa do jogo. */
+const pctBonus = (m) => `+${((m - 1) * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`;
+const mesmoFator = (a, b) => Math.abs(a - b) < 1e-9;
+function efeitoBonus({ tr, pk }) {
+  if (mesmoFator(tr, pk)) return pctBonus(tr);
+  if (mesmoFator(pk, 1)) return `${pctBonus(tr)} treinador`;
+  if (mesmoFator(tr, 1)) return `${pctBonus(pk)} pokémon`;
+  return `${pctBonus(tr)} / ${pctBonus(pk)}`;
+}
+const restaTexto = (ms) => {
+  const m = Math.max(0, Math.round(ms / 60000));
+  return m >= 1440 ? `${Math.floor(m / 1440)}d ${Math.floor(m / 60) % 24}h` : m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+};
+
+/** A faixa do Bônus de XP: o total do servidor e cada bônus, aceso o que vale e apagado o que não vale. */
+function desenharBonusXp(k, b) {
+  const el = k('bxp');
+  if (!b) { el.hidden = true; return; }
+  el.hidden = false;
+  const total = mesmoFator(b.tr, b.pk)
+    ? `<b class="${b.partes.length ? '' : 'zero'}">${pctBonus(b.tr)}</b>`
+    : `<b>${pctBonus(b.tr)}</b><span class="sub">treinador</span><b>${pctBonus(b.pk)}</b><span class="sub">pokémon</span>`;
+  if (k('bxptotal').innerHTML !== total) k('bxptotal').innerHTML = total;
+  const chips = [
+    ...b.partes.map((x) => {
+      const prazo = x.restaMs != null ? `acaba em ${restaTexto(x.restaMs)}` : 'valendo';
+      return `<span class="chip bon${x.id === 'twitch' ? ' tw' : ''}" title="${esc(x.nome)} ${esc(efeitoBonus(x))} · ${esc(prazo)}">${esc(x.nome)} ${esc(efeitoBonus(x))}</span>`;
+    }),
+  ].join('');
+  if (k('bxpchips').innerHTML !== chips) k('bxpchips').innerHTML = chips;
+  const off = b.apagados.length ? `Não valendo: ${b.apagados.map((x) => x.nome).join(' · ')}` : '';
+  if (k('bxpoff').textContent !== off) k('bxpoff').textContent = off;
+}
+
+const ICONE_GENERICO = 'https://pokeidle.io/assets/site/assets/ui/menu-bolsa.png';
+
+/** O que pede a pessoa: a verificação de humano e o Depot ou a Coleção perto do limite (95%, como o jogo). */
+function desenharAtencao(el, d) {
+  const l = d.lotacao, textos = [];
+  if (d.desafio) textos.push('O jogo pediu a verificação de humano: abra a conta e responda. Até lá, as ações dela ficam suspensas.');
+  const lado = (nome, n, max, cheio) => { if (max > 0 && n >= max * 0.95) textos.push(`${nome}: ${N(n)} / ${N(max)}${n >= max ? ` — ${cheio}` : ''}`); };
+  if (l) {
+    lado('Depot', l.depot, l.maxDepot, 'cheio, a captura parou');
+    lado('Coleção', l.colecao, l.maxColecao, 'cheia, nada novo entra nela');
+  }
+  const texto = textos.join(' · ');
+  if (el.textContent !== texto) el.textContent = texto;
+  el.hidden = !texto;
+  el.classList.toggle('grave', !!d.desafio || (!!l && (l.depot >= l.maxDepot || l.colecao >= l.maxColecao)));
+}
+
+function desenhar(i) {
+  const c = contas[i], d = c.dados, k = c.k;
+  if (!d?.pronto) return;
+  const menu = d.menu ?? [];
+  k('menu').innerHTML = menu.length ? menu.map((b) => `<button class="mj${b.premio ? ' premio' : ''}" data-modal="${esc(b.id)}" title="${esc(b.nome)} (abre na janela da conta)">` +
+    `${b.icone ? `<img src="${esc(b.icone)}" alt="">` : ''}<span>${esc(b.nome)}</span>${b.selo ? `<i class="selo">${esc(b.selo)}</i>` : ''}</button>`).join('')
+    : '<span class="vazio">esperando o jogo…</span>';
+  k('lv').textContent = d.level;
+  k('nick').innerHTML = `Conta ${i + 1}${d.vip ? '<span class="vip">VIP</span>' : ''}`;
+  const pill = k('pill');
+  pill.hidden = false;
+  pill.className = 'pill ' + (d.travado ? 'preso' : d.noCentro ? 'centro' : 'ok');
+  pill.textContent = d.travado ? 'Boss / Arena / Safari' : d.noCentro ? 'No Centro' : 'Caçando';
+  const p = pct(d);
+  k('trlbl').textContent = `Treinador · ${(p * 100).toFixed(1).replace('.', ',')}% para o ${d.level + 1}`;
+  desenharMoedas(k, d);
+  desenharAtencao(k('atencao'), d);
+  desenharBonusXp(k, d.bonusXp);
+  k('trbar').style.width = `${p * 100}%`;
+
+  const a = d.ativo;
+  if (a) {
+    k('pk').textContent = a.nome + (a.shiny ? ' ✦' : '');
+    k('pk').classList.toggle('shiny', a.shiny);
+    k('pklv').textContent = `Nv ${N(a.level)}`;
+    k('tipos').innerHTML = (a.tipos ?? []).map((t) => `<span class="ty" style="background:${TIPOS[t] ?? '#5f5e5a'}">${esc(t)}</span>`).join('');
+    const hp = a.maxHp ? a.hp / a.maxHp : 0;
+    k('hpbar').style.width = `${hp * 100}%`;
+    k('hpbar').style.background = hp > 0.5 ? '#1d9e75' : hp > 0.25 ? '#ba7517' : '#e24b4a';
+    k('hptxt').textContent = `HP ${N(a.hp)} / ${N(a.maxHp)}`;
+    k('pkxp').style.width = `${pct(a) * 100}%`;
+    // Quanto já foi do nível e, pelo XP pokémon/h da sessão do jogo, quanto falta em tempo.
+    const falta = Math.max(0, (a.xpProximo ?? 0) - (a.xp ?? 0)), porHora = d.sessao?.xpPokemonH ?? 0;
+    const horas = porHora > 0 ? falta / porHora : null;
+    const tempoNv = horas == null ? '' : horas < 1 / 60 ? ' · menos de 1 min'
+      : horas < 1 ? ` · ~${Math.round(horas * 60)} min` : horas < 48 ? ` · ~${Math.floor(Math.round(horas * 60) / 60)}h ${String(Math.round(horas * 60) % 60).padStart(2, '0')}min`
+      : ` · ~${(horas / 24).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} dias`;
+    k('pkxptxt').textContent = a.xpProximo > a.xpNivel
+      ? `XP ${(pct(a) * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}% para o Nv ${N(a.level + 1)} · faltam ${big(falta)}${tempoNv}`
+      : '';
+  } else {
+    k('pk').textContent = 'nenhum pokémon em campo';
+  }
+  // O sprite andando (a tira montada da folha do jogo); sem ela, o retrato parado.
+  if (c.animacao) {
+    const el = k('anim');
+    pintarTira(el, c.animacao, 56);
+    el.hidden = false;
+    k('retrato').hidden = true;
+  } else if (d.retrato) { k('retrato').src = d.retrato; k('retrato').hidden = false; }
+
+  // No Centro: a hunt do estado é só a ÚLTIMA (a conta não está caçando).
+  k('hunt').innerHTML = d.hunt
+    ? `${d.noCentro ? '<span class="chip" style="background:#c98a1c;color:#fff4dc">No Centro</span> <span class="sub">última:</span> ' : ''}<span class="nm" style="font-size:12px">${esc(d.hunt.nome)}</span> <span class="chip">${d.hunt.area === 'outland' ? `Outland T${d.outlandTier ?? '?'}` : esc(regiao(d.hunt.area))}</span> <span class="sub">nv ${N(d.hunt.nivel)}</span>`
+    : 'nenhuma';
+
+  // A sessão é a da aba "Sessão" do jogo (os mesmos números, as mesmas contas).
+  const s = d.sessao;
+  const tempo = s ? (() => { const seg = Math.floor(s.ms / 1000); return `${Math.floor(seg / 3600)}:${String(Math.floor(seg / 60) % 60).padStart(2, '0')}:${String(seg % 60).padStart(2, '0')}`; })() : '';
+  if (s) {
+    contar(k('xph'), s.xpTreinadorH, big); k('xph').className = '';
+    contar(k('ouroh'), s.goldH, big); k('ouroh').className = 'o';
+    contar(k('lucro'), s.lucro, (v) => (v >= 0 ? '+' : '') + big(v));
+    k('lucro').className = s.lucro >= 0 ? 'g' : 'r';
+    k('capt').textContent = N(s.capturas) + (s.shinies ? ` · ${s.shinies} ✦` : '');
+  } else {
+    for (const n of ['xph', 'ouroh', 'lucro', 'capt']) { k(n).textContent = '–'; k(n).className = 'm'; }
+  }
+  k('tempo').textContent = s ? `· ${tempo}` : '';
+
+  // Estoque baixo (vermelho nos chips das automações): só no que a reposição cuida — marcado no
+  // jogo e abaixo do mínimo; bola só se for comprável.
+  const cfg = c.cfg;
+  const baixos = new Set([
+    ...d.estoque.pocoes.map((x) => ({ ...x, campo: x.tipo === 'revive' ? 'reviveIds' : 'potionIds', min: x.tipo === 'revive' ? cfg.reviveMin : cfg.pocaoMin, repoe: true })),
+    ...d.estoque.bolas.map((x) => ({ ...x, campo: 'ballIds', min: cfg.bolaMin, repoe: x.compravel })),
+  ].filter((x) => x.repoe && x.marcada && x.min > 0 && x.qtd < x.min).map((x) => `${x.campo}:${x.id}`));
+
+  const sug = d.sugestao;
+  // O aviso do /hunt: o 1º da lista tinha risco de morrer e ficou o próximo seguro (ou o erro).
+  const pulos = [sug?.hunt?.pulou && `hunt: ${sug.hunt.pulou.nome}`, sug?.farm?.pulou && `farm: ${sug.farm.pulou.nome}`].filter(Boolean);
+  const nota = sug?.erro ? `/hunt: ${sug.erro}`
+    : pulos.length ? `↳ o 1º do /hunt (${pulos.join(' · ')}) tem risco de morrer; ficou o próximo seguro` : '';
+  if (k('sugnota').textContent !== nota) k('sugnota').textContent = nota;
+
+  // Automações do jogo (não redesenha o controle deslizante enquanto ele está sendo usado).
+  const au = autoEfetiva(i);
+  const tg = (chave, on, texto, vip) => `<div class="tg${vip && !d.vip ? ' dis' : ''}" data-auto="${chave}"><span class="sw${on ? ' on' : ''}"></span>${texto}${vip ? '<span class="tag">VIP</span>' : ''}</div>`;
+  // Os chips como no jogo: as bolas sempre na ordem do catálogo; poções e revives com os escolhidos
+  // primeiro, na ordem escolhida. O número dourado é a prioridade (a ordem em que o jogo gasta).
+  const ch = d.chips ?? { bolas: [], curas: [], revives: [] };
+  const linhaChips = (lista, escolhidos, campo, escolhidosPrimeiro) => {
+    const ordem = escolhidosPrimeiro
+      ? [...escolhidos.map((id) => lista.find((x) => x.id === id)).filter(Boolean), ...lista.filter((x) => !escolhidos.includes(x.id))]
+      : lista;
+    if (!ordem.length) return '';
+    return `<div class="achips">${ordem.map((x) => {
+      const pos = escolhidos.indexOf(x.id);
+      return `<button class="achip${pos >= 0 ? ' on' : ''}${x.qtd ? '' : ' vazio'}" data-chip="${campo}" data-id="${x.id}" title="${esc(x.nome)}${x.chance ? ` · chance ${x.chance}` : ''}${pos >= 0 ? ` · prioridade ${pos + 1}` : ''}">` +
+        `<img src="${esc(x.icone)}" alt="" onerror="this.style.visibility='hidden'"><span class="q">${N(x.qtd)}</span>${pos >= 0 ? `<span class="pri">${pos + 1}</span>` : ''}</button>`;
+    }).join('')}</div>`;
+  };
+  c.auto = au;
+  const autoEl = k('auto');
+  // Os botões só são recriados quando algo de verdade muda (um interruptor, a escolha, a ordem). A
+  // quantidade, que cai a cada bola arremessada, é trocada no lugar: recriar o bloco a cada segundo
+  // fazia o clique se perder (o botão apertado sumia antes de soltar o mouse).
+  const estrutura = JSON.stringify([au.ateCapturar, au.semParar, au.revive, au.pocao, au.voltarHunt, Math.round(au.hpLimiar * 100),
+    au.ballIds, au.potionIds, au.reviveIds, d.vip, ch.bolas.map((x) => x.id + x.icone), ch.curas.map((x) => x.id), ch.revives.map((x) => x.id)]);
+  if (autoEl._estrutura === estrutura || (document.activeElement?.tagName === 'INPUT' && autoEl.contains(document.activeElement))) {
+    const qtd = new Map([...ch.bolas.map((x) => [`ballIds:${x.id}`, x.qtd]), ...ch.curas.map((x) => [`potionIds:${x.id}`, x.qtd]), ...ch.revives.map((x) => [`reviveIds:${x.id}`, x.qtd])]);
+    for (const b of autoEl.querySelectorAll('.achip')) {
+      const q = qtd.get(`${b.dataset.chip}:${b.dataset.id}`) ?? 0;
+      const span = b.querySelector('.q');
+      if (span.textContent !== N(q)) span.textContent = N(q);
+      b.classList.toggle('vazio', !q);
+    }
+  } else {
+    autoEl._estrutura = estrutura;
+    autoEl.innerHTML =
+      tg('autoBallAteCapturar', au.ateCapturar, 'Lançar até capturar', true) +
+      tg('autoBallSemParar', au.semParar, 'Lançar sem parar', true) +
+      linhaChips(ch.bolas, au.ballIds ?? [], 'ballIds', false) +
+      tg('autoRevive', au.revive, 'Usar revive ao desmaiar', false) +
+      linhaChips(ch.revives, au.reviveIds ?? [], 'reviveIds', true) +
+      tg('autoPotion', au.pocao, 'Usar poções', false) +
+      `<div class="rng"><span class="sub">usar abaixo de</span><input type="range" min="5" max="95" step="5" value="${Math.round(au.hpLimiar * 100)}" data-k="limiar"><span data-k="limiartxt" class="sub">${Math.round(au.hpLimiar * 100)}%</span></div>` +
+      linhaChips(ch.curas, au.potionIds ?? [], 'potionIds', true) +
+      tg('autoVoltarHunt', au.voltarHunt, 'Voltar à hunt ao morrer/reset', false);
+  }
+  for (const b of autoEl.querySelectorAll('.achip')) b.classList.toggle('low', baixos.has(`${b.dataset.chip}:${b.dataset.id}`));
+
+  // Melhor hunt / Melhor farm: acende (verde) quando a conta já está naquela hunt.
+  // O destino vai no próprio botão (o 1º do /hunt em XP/h e em Ouro/h).
+  const bt = (nome, l, campo, un) => {
+    const el = k(nome), aqui = !!l && l.slug === d.hunt?.slug && !d.noCentro;
+    el.classList.toggle('aqui', aqui);
+    const lugar = l && `${l.nome} · ${l.regiao === 'outland' ? 'Outland' : regiao(l.regiao)} nv ${N(l.nivel)}`;
+    const txt = !sug ? '/hunt calculando…' : sug.erro ? '/hunt indisponível' : !l ? 'nenhuma segura'
+      : aqui ? `✓ aqui · ${big(l[campo])} ${un}` : `${l.nome} · ${big(l[campo])} ${un}`;
+    if (k(nome + 'sub').textContent !== txt) k(nome + 'sub').textContent = txt;
+    el.title = l ? (aqui ? `Você já está em ${lugar} (${big(l[campo])} ${un})` : `Ir para ${lugar} (${big(l[campo])} ${un})`) : 'Nenhuma hunt segura liberada';
+  };
+  bt('bthunt', sug?.hunt, 'xpH', 'XP/h');
+  bt('btfarm', sug?.farm, 'ouroH', 'ouro/h');
+
+  // Sessão do jogo: os totais, os drops raros e os custos, como na aba "Sessão".
+  if (s) {
+    const linhaKv = (rot, v, h, cls = '') => `<span class="sub">${rot}</span><span class="n ${cls}">${v}</span><span class="h">${h ?? ''}</span>`;
+    const chips = (xs, vazio) => xs.length ? xs.map((x) => `<span class="chip ichip${x.qtd ? '' : ' zero'}" title="${esc(x.nome)}: ${N(x.qtd)}">${x.icone ? `<img src="${esc(x.icone)}" alt="" onerror="this.onerror=null;this.src='${esc(ICONE_GENERICO)}'">` : ''}${esc(x.nome)} ×${N(x.qtd)}</span>`).join('') : `<span class="vazio">${vazio}</span>`;
+    const cu = s.custos;
+    k('sessao').innerHTML =
+      `<div class="kv">` +
+      linhaKv('XP treinador', N(s.xpTreinador), `${big(s.xpTreinadorH)}/h`) +
+      linhaKv('XP pokémon', N(s.xpPokemon), `${big(s.xpPokemonH)}/h`) +
+      linhaKv('Gold', N(s.gold), `${big(s.goldH)}/h`) +
+      linhaKv('Pokémon abatidos', N(s.abates), `${N(s.abatesH)}/h`) +
+      linhaKv('Capturas', N(s.capturas), '') +
+      `</div>`;
+    // Shiny: vistos e capturados (os cartões da aba Sessão do jogo) e o último visto, que o deck guarda.
+    const u = s.ultimoShiny;
+    const ultimo = u ? `<div class="ult sub">Último visto: <b class="shiny">${esc(u.nome ?? 'nome não informado')}</b> · ${new Date(u.quando).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` +
+      ` · ${u.desfecho === 'capturado' ? '<span class="ok">capturado</span>' : u.desfecho === 'fugiu' ? '<span class="fugiu">fugiu</span>' : 'sem desfecho registrado'}</div>` : '';
+    k('sessaoshiny').innerHTML = s.shinyAqui || s.shinies || s.shiniesVistos || u
+      ? `<div class="shy"><div class="tile"><span class="sub">✦ Shiny vistos</span><b>${N(s.shiniesVistos)}</b></div>` +
+        `<div class="tile"><span class="sub">✦ Shiny capturados</span><b>${N(s.shinies)}</b></div>${ultimo}</div>`
+      : '';
+    // Os chips com ícone ficam em blocos próprios: só são refeitos quando uma quantidade muda.
+    k('sessaodrops').innerHTML = `<div class="lbl" style="margin-top:6px">Drops raros</div><div class="chips">${chips(s.drops, 'nenhum aqui')}</div>`;
+    k('sessaocustos').innerHTML = `<div class="lbl" style="margin-top:6px">Custos</div><div class="chips">${chips([...cu.bolas, ...cu.pocoes, ...cu.revives, ...cu.tokens], 'nada gasto')}</div>`;
+    k('sessaototal').innerHTML =
+      `<div class="kv" style="margin-top:6px">` +
+      linhaKv('Gold gasto', `−${N(cu.total)}`, `${big(cu.totalH)}/h`, 'r') +
+      linhaKv('Lucro líquido', `${s.lucro >= 0 ? '+' : ''}${N(s.lucro)}`, `${big(s.lucroH)}/h`, s.lucro >= 0 ? 'g' : 'r') +
+      `</div>`;
+    k('sessao').className = '';
+  } else {
+    k('sessao').innerHTML = '<span class="vazio">A sessão do jogo ainda não começou nesta conta.</span>';
+    for (const n of ['sessaoshiny', 'sessaodrops', 'sessaocustos', 'sessaototal']) k(n).innerHTML = '';
+  }
+
+  k('captcnt').textContent = `· ${N(d.capturas.length)}`;
+  desenharCapturas(i);
+}
+
+/** O histórico de capturas do jogo, com as mesmas ordens (e o mesmo "tocar de novo inverte"). */
+function desenharCapturas(i) {
+  const c = contas[i], d = c.dados;
+  if (!d?.pronto) return;
+  for (const b of c.el.querySelectorAll('.ord')) {
+    const on = b.dataset.ordem === c.ordem;
+    b.classList.toggle('on', on);
+    b.textContent = b.textContent.replace(/ [↓↑]$/, '') + (on ? (c.sentido === 'desc' ? ' ↓' : ' ↑') : '');
+  }
+  c.k('ivstat').hidden = c.ordem !== 'iv';
+  // Só refaz a lista (ordenar as até 100 capturas e montar o HTML) quando ela muda — capturas novas (outro
+  // objeto: o que não mudou chega como o mesmo, ver `mesmos`) ou outra ordem — e só com a seção aberta: ao
+  // abrir, ela é desenhada (o "toggle" chama esta função).
+  if (!c.el.querySelector('details[data-sec="capturas"]')?.open) return;
+  const chave = [d.capturas, c.ordem, c.sentido, c.ivstat];
+  if (c.capturasDesenhadas?.every((v, n) => v === chave[n])) return;
+  c.capturasDesenhadas = chave;
+  const valor = {
+    recentes: (p) => p.quando,
+    nota: (p) => p.nota ?? -1,
+    iv: (p) => (c.ivstat === 'iv' ? p.iv : p.ivs[c.ivstat] ?? 0),
+    potencia: (p) => p.potencia,
+    qualidade: (p) => p.qualidade,
+    nivel: (p) => p.level,
+  }[c.ordem] ?? ((p) => p.quando);
+  const sinal = c.sentido === 'desc' ? 1 : -1;
+  const xs = [...d.capturas].sort((a, b) => sinal * (valor(b) - valor(a)) || (b.quando - a.quando));
+  const hora = (t) => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const ivCol = c.ordem === 'iv' && c.ivstat !== 'iv' ? c.ivstat : null;
+  const dec = (v) => v.toFixed(3).replace('.', ',');
+  const selo = (cls, t, txt) => `<span class="selo ${cls}${t ? ` t${t}` : ''}">${txt}</span>`;
+  const corIv = (v) => (v <= 5 ? 'p1' : v <= 10 ? 'p2' : v <= 15 ? 'p3' : v <= 24 ? 'p4' : 'p5');
+  const ROT = { hp: 'HP', atk: 'ATK', def: 'DEF', spAtk: 'SP.ATK', spDef: 'SP.DEF', speed: 'SPD' };
+  c.k('captlist').innerHTML = xs.length
+    ? `<div class="caps" data-ordem="${ivCol ? `iv-${ivCol}` : c.ordem}">` + xs.map((p) => `<div class="cap ${p.faixa ?? ''}${p.shiny ? ' shiny' : ''}${p.comigo ? '' : ' fora'}"` +
+        ` title="${p.comigo ? '' : 'Não está mais com você'}">` +
+        `<span class="l1"><span class="cn">${p.shiny ? '✦ ' : ''}${esc(p.nome)}</span><span class="nv">Nv ${N(p.level)}</span></span><span class="hr">${hora(p.quando)}</span>` +
+        `<span class="selos">${selo('sp', p.tp, `P${p.potencia || 1}`)}${selo('siv', p.tiv, `IV ${N(p.iv)}`)}${selo('sq', p.tq, `Q ${dec(p.qualidade)}`)}` +
+        `${p.nota != null ? selo('sn', p.tn, `N ${dec(p.nota)}`) : ''}` +
+        `${ivCol ? `<span class="ivstat ${corIv(p.ivs[ivCol] ?? 0)}">${ROT[ivCol]} ${N(p.ivs[ivCol])}</span>` : ''}</span></div>`).join('') + '</div>'
+    : '<span class="vazio">Nenhuma captura no histórico.</span>';
+  c.k('captlist').className = 'lista';
+}
+
+function aplicarConfig(i) {
+  const c = contas[i], cfg = c.cfg;
+  // A reposição é uma só, na barra do deck: aqui só ficam os valores (o vermelho de estoque baixo usa o mínimo).
+  void cfg;
+}
+
+// ---- automações: a mudança aparece no clique, sem esperar a volta do jogo ------------------------
+// Os nomes do jogo (`auto.set`) e os do resumo que a conta manda.
+const CAMPO_AUTO = { autoBallAteCapturar: 'ateCapturar', autoBallSemParar: 'semParar', autoRevive: 'revive', autoPotion: 'pocao',
+  autoVoltarHunt: 'voltarHunt', hpLimiar: 'hpLimiar', ballIds: 'ballIds', potionIds: 'potionIds', reviveIds: 'reviveIds' };
+const PRAZO_AUTO_MS = 6000;
+
+/** Manda a mudança e já desenha como se o jogo tivesse aceitado; `conferirAuto` confere depois. */
+function mudarAuto(i, patch) {
+  const c = contas[i];
+  if (!c?.dados?.pronto) return;
+  // Os dois modos de bola são excludentes, como no jogo.
+  if (patch.autoBallAteCapturar) patch.autoBallSemParar = false;
+  if (patch.autoBallSemParar) patch.autoBallAteCapturar = false;
+  c.pendente = { valores: { ...(c.pendente?.valores ?? {}), ...patch }, ate: Date.now() + PRAZO_AUTO_MS };
+  enviar({ t: 'auto', i, patch });
+  desenhar(i);
+}
+
+/** As automações a desenhar: as do jogo com a mudança ainda não confirmada por cima. */
+function autoEfetiva(i) {
+  const c = contas[i], au = { ...c.dados.auto };
+  const p = c.pendente;
+  if (!p) return au;
+  const igual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const confirmou = Object.entries(p.valores).every(([k, v]) => igual(au[CAMPO_AUTO[k]], v) || (k === 'hpLimiar' && Math.abs(au.hpLimiar - v) < 0.001));
+  if (confirmou) { c.pendente = null; return au; }
+  if (Date.now() > p.ate) {
+    c.pendente = null;
+    mensagem(i, 'O jogo não confirmou a mudança nas automações (voltou como estava).', true, 15000);
+    return au;
+  }
+  for (const [k, v] of Object.entries(p.valores)) au[CAMPO_AUTO[k]] = v;
+  return au;
+}
+
+/** Pede a lista de hunts da conta (no máximo a cada 30 s; a marca de liberada vem do /hunt). */
+function pedirHunts(i) {
+  const c = contas[i];
+  if (!c?.dados?.pronto || Date.now() - (c.huntsPedidasEm ?? 0) < 30000) return;
+  c.huntsPedidasEm = Date.now();
+  enviar({ t: 'pedirHunts', i });
+}
+
+/** Custom hunt: as regiões em botões, as hunts da região escolhida e o botão de ir. */
+function desenharCustom(i) {
+  const c = contas[i], h = c.hunts;
+  if (!h) return;
+  const regs = h.regioes ?? [];
+  if (!regs.some((r) => r.regiao === c.regSel)) {
+    c.regSel = (regs.find((r) => r.hunts.some((x) => x.slug === h.atual)) ?? regs[0])?.regiao;
+  }
+  c.k('regs').innerHTML = regs.map((r) => `<button class="reg${r.regiao === c.regSel ? ' on' : ''}" data-reg="${esc(r.regiao)}">${esc(regiao(r.regiao))}</button>`).join('');
+  const r = regs.find((x) => x.regiao === c.regSel);
+  const atual = c.dados?.noCentro ? null : (c.dados?.hunt?.slug ?? h.atual);
+  c.k('hlist').innerHTML = r ? r.hunts.map((x) => `<button class="hrow${x.slug === c.huntSel ? ' on' : ''}" data-slug="${esc(x.slug)}"${x.liberada === false ? ' disabled title="Ainda travada para esta conta"' : ''}>` +
+    `${x.liberada === false ? '🔒 ' : ''}${esc(x.nome)}${x.slug === atual ? ' <span class="aqui">✓ aqui</span>' : ''}<span class="nv">nv ${N(x.nivel)}</span></button>`).join('')
+    : '<span class="vazio">Nenhuma hunt.</span>';
+  const sel = regs.flatMap((x) => x.hunts).find((x) => x.slug === c.huntSel);
+  const bt = c.k('btcustom');
+  bt.disabled = !sel || sel.slug === atual;
+  bt.textContent = !sel ? 'Escolha uma hunt' : sel.slug === atual ? `Já está em ${sel.nome}` : `Ir para ${sel.nome}`;
+}
+
+host?.addEventListener('message', (ev) => {
+  const m = ev.data;
+  if (m.t === 'init') {
+    grid.innerHTML = '';
+    for (let i = 0; i < m.contas; i++) criarColuna(i);
+    document.getElementById('reserva').value = m.reserva ?? 0;
+  } else if (m.t === 'conta' && contas[m.i]) {
+    const c = contas[m.i];
+    c.k('nome').textContent = m.nome;
+    c.k('dot').style.background = m.cor;
+    c.el.classList.toggle('caiu', m.cor === '#ff4500');
+    c.el.classList.toggle('lento', m.cor === '#ffd700');
+    if (m.dados?.pronto) {
+      if (m.dados.animacao) c.animacao = m.dados.animacao;
+      else if (c.animacao && m.dados.animacaoChave && c.animacao.chave !== m.dados.animacaoChave) c.animacao = null; // trocou de pokémon
+      const retrato = m.dados.retrato ?? c.dados?.retrato;
+      // As partes pesadas que não mudaram não vêm (`mesmos`): ficam as de antes — o MESMO objeto, e é por
+      // ele que o histórico de capturas sabe que não precisa ser redesenhado.
+      const mesmos = m.dados.mesmos ?? [];
+      const novo = { ...m.dados, retrato };
+      for (const k of mesmos) novo[k] = c.dados?.[k];
+      if (['capturas', 'anuncios', 'chips', 'estoque', 'menu', 'auto'].some((k) => novo[k] === undefined)) return; // espera o envio completo
+      c.dados = novo;
+      desenhar(m.i);
+      if (!mesmos.includes('capturas')) conferirCapturasShiny(m.i);
+      conferirChegada(m.i);
+      if (!mesmos.includes('anuncios')) receberAvisos(novo.anuncios, m.i);
+    }
+  } else if (m.t === 'config' && contas[m.i]) {
+    contas[m.i].cfg = m.cfg;
+    aplicarConfig(m.i);
+    if (contas[m.i].dados) desenhar(m.i);
+  } else if (m.t === 'ficha') {
+    desenharFicha(m);
+  } else if (m.t === 'valeFav') {
+    // A estrela vale para as duas janelas (o Vale a pena? e o Scout leem os mesmos favoritos do RMT).
+    for (const d of [valeDados[m.conta], scout.dados[m.conta]]) {
+      if (!d || !m.ok) continue;
+      const lista = (d.favoritos ?? []).map(String).filter((x) => x !== String(m.id));
+      if (m.ativo) lista.push(String(m.id));
+      d.favoritos = lista;
+    }
+    if (!m.ok) valeErro[m.conta] = scout.erro[m.conta] = 'Não deu para favoritar: ' + (m.motivo ?? 'a conta não respondeu') + '.';
+    if (valeConta === m.conta) desenharVale();
+    if (scout.conta === m.conta) desenharScout();
+    if (!m.ok) valeErro[m.conta] = scout.erro[m.conta] = null;
+  } else if (m.t === 'scout') {
+    scout.rodando[m.conta] = false;
+    if (m.dados?.ok) { scout.dados[m.conta] = { ...m.dados, em: Date.now() }; scout.erro[m.conta] = null; }
+    else scout.erro[m.conta] = 'Não deu para ler: ' + (m.dados?.motivo ?? 'a conta não respondeu (está logada e com o /hunt ligado?)') + '.';
+    if (scout.conta === m.conta) desenharScout();
+  } else if (m.t === 'valeProgresso' && m.p?.scout) {
+    scout.prog[m.conta] = m.p;
+    if (scout.conta === m.conta) desenharScout();
+  } else if (m.t === 'quantoLista') {
+    if (quanto.conta === m.conta) {
+      quanto.lista = m.dados?.ok ? m.dados : { total: 0, pokemons: [] };
+      if (!quanto.lista.pokemons.some((p) => p.id === quanto.sel)) quanto.sel = null;
+      desenharQuanto();
+    }
+  } else if (m.t === 'quanto') {
+    quanto.rodando[m.conta] = false;
+    if (m.dados?.ok) { quanto.dados[m.conta] = { ...m.dados, em: Date.now() }; quanto.erro[m.conta] = null; }
+    else quanto.erro[m.conta] = 'Não deu para avaliar: ' + (m.dados?.motivo ?? 'a conta não respondeu') + '.';
+    if (quanto.conta === m.conta) desenharQuanto();
+  } else if (m.t === 'valeProgresso' && m.p?.quanto) {
+    quanto.prog[m.conta] = m.p;
+    if (quanto.conta === m.conta) desenharQuanto();
+  } else if (m.t === 'valeProgresso') {
+    valeProg[m.conta] = m.p;
+    if (valeConta === m.conta) desenharVale();
+  } else if (m.t === 'vale') {
+    valeRodando[m.conta] = false;
+    if (m.dados?.ok) { valeDados[m.conta] = { ...m.dados, em: Date.now() }; valeErro[m.conta] = null; }
+    else valeErro[m.conta] = 'Não deu para analisar: ' + (m.dados?.motivo ?? 'a conta não respondeu (está logada e com o /hunt ligado?)') + '.';
+    if (valeConta === m.conta) desenharVale();
+  } else if (m.t === 'reserva') {
+    document.getElementById('reserva').value = m.valor ?? 0;
+  } else if (m.t === 'msg') {
+    if (m.erro && contas[m.i]?.pendente) { contas[m.i].pendente = null; if (contas[m.i].dados?.pronto) desenhar(m.i); }
+    mensagem(m.i, m.texto, m.erro);
+    if (contas[m.i]) {
+      contas[m.i].alvo = m.alvo ? { slug: m.alvo, nome: m.alvoNome ?? m.alvo } : null;
+      if (m.alvo) conferirChegada(m.i);
+    }
+  } else if (m.t === 'hunts' && contas[m.i]) {
+    const c = contas[m.i];
+    c.hunts = m;
+    desenharCustom(m.i);
+  }
+});
+
+document.getElementById('zerar').addEventListener('click', () => enviar({ t: 'zerar' }));
+document.getElementById('reserva').addEventListener('change', (ev) => enviar({ t: 'reserva', valor: Math.max(0, Math.round(Number(ev.target.value) || 0)) }));
+enviar({ t: 'pronto' });
+</script>
+</body>
+</html>
